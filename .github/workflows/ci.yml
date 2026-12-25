@@ -18,7 +18,7 @@ concurrency:
 jobs:
   verify:
     name: Build, test and package
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +67,8 @@ jobs:
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           cd "packages/$tag"
           sha256sum -c SHA256SUMS.txt
-          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .sha)"
+          tag_commit="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
+          [[ "$tag_commit" == "$GITHUB_SHA" ]]
           gh release create "$tag" --verify-tag --title "墨写 $tag" --generate-notes \
             --notes "适用于 Apple Silicon，需 macOS 13 或更高版本。DMG 和 ZIP 包含相同的应用。应用使用临时签名，未经 Apple 公证。" \
             "MarkWrite-$tag-arm64.dmg" "MarkWrite-$tag-arm64.zip" SHA256SUMS.txt

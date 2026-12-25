@@ -1,10 +1,12 @@
 # 墨写 MarkWrite
 
+[![macOS CI](https://github.com/wangLinWuYing/MarkWrite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wangLinWuYing/MarkWrite/actions/workflows/ci.yml)
+
 **一款为中文长篇写作设计的 macOS 原生 Markdown 编辑器。**
 
 把一本书放在一个文件夹里，每章写成一份 Markdown。墨写可以跨章节搜索人名、并排预览排版，定稿后再把选中的章节合成一本 EPUB。稿件始终是本地文件，用访达就能整理和备份。
 
-[从源码构建](#从源码构建) · [试写一本书](#试写一本书) · [4.3.1 版本说明](版本说明.md)
+[从源码构建](#从源码构建) · [试写一本书](#试写一本书) · [自动构建与发布](docs/构建与发布.md) · [4.3.1 版本说明](版本说明.md)
 
 ![墨写打开《潮汐邮局》工作区，左侧按卷列出章节，中间编辑 Markdown，右侧实时显示引文和潮汐表](docs/images/workspace.png)
 
@@ -27,6 +29,8 @@ open "./源码/app/dist/墨写.app"
 ```
 
 如需安装，把生成的 `墨写.app` 拖到「应用程序」文件夹。脚本使用本机临时签名（ad hoc），未经过 Apple 公证。
+
+也可以执行 `make test` 运行完整回归，或用 `make package` 测试并生成 DMG、ZIP 和 SHA-256 校验文件。详见[构建与发布指南](docs/构建与发布.md)。
 
 ## 试写一本书
 
