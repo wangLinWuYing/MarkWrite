@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ThemeCenter.shared.apply()
         ScreenshotMode.maybeSchedule()
         AppSelfCheck.maybeRun()
-        promptRecoveryIfAny()
+        if !CommandLine.arguments.contains("--apptest") { promptRecoveryIfAny() }
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -167,16 +167,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.messageText = drafts.count == 1 ? "检测到 1 份未保存的草稿" : "检测到 \(drafts.count) 份未保存的草稿"
             alert.informativeText = "上次可能未正常退出，检测到：\(names)\(more)。要恢复这些草稿吗？"
+            if drafts.contains(where: { $0.draft.originalPath != nil && $0.draft.safeOriginal == nil }) {
+                alert.informativeText += "\n原文已变化、已移走或缺少版本信息的草稿会恢复为副本。"
+            }
             alert.addButton(withTitle: "恢复")
-            alert.addButton(withTitle: "丢弃")
-            if alert.runModal() == .alertFirstButtonReturn {
+            alert.addButton(withTitle: "稍后处理")
+            alert.addButton(withTitle: "丢弃…")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
                 for (url, draft) in drafts {
                     let model = WindowManager.shared.openNewWindow()
-                    model.restore(from: draft)
-                    Autosave.shared.remove(url)
+                    model.restore(from: draft, recoveryFile: url)
                 }
-            } else {
-                for (url, _) in drafts { Autosave.shared.remove(url) }
+            case .alertThirdButtonReturn:
+                let confirm = NSAlert()
+                confirm.alertStyle = .warning
+                confirm.messageText = "确定丢弃这 \(drafts.count) 份未保存的草稿？"
+                confirm.informativeText = "此操作无法撤销，原文档不会被修改。"
+                confirm.addButton(withTitle: "取消")
+                confirm.addButton(withTitle: "丢弃草稿")
+                if confirm.runModal() == .alertSecondButtonReturn {
+                    for (url, _) in drafts { Autosave.shared.remove(url) }
+                }
+            default: break
             }
         }
     }

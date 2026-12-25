@@ -13,16 +13,18 @@ import Foundation
 /// 只用修改时间不够：`rsync -t` 之类会保留原时间却换了内容；
 /// 只用大小也不够：把某个错字改掉，长度一模一样。
 /// 两个都带上，代价仍然只是一次 stat。
-struct DiskStamp: Equatable {
+struct DiskStamp: Equatable, Codable {
     let modificationDate: Date
     let size: Int
+    var fileNumber: UInt64? = nil
 
     /// 取不到文件信息（不存在 / 无权限 / 是目录）时返回 nil
     static func read(_ url: URL) -> DiskStamp? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path),
               let date = attrs[.modificationDate] as? Date,
               let size = attrs[.size] as? NSNumber else { return nil }
-        return DiskStamp(modificationDate: date, size: size.intValue)
+        return DiskStamp(modificationDate: date, size: size.intValue,
+                         fileNumber: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value)
     }
 }
 

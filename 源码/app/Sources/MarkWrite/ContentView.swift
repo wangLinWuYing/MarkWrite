@@ -92,6 +92,10 @@ struct StatusBarView: View {
             Circle()
                 .fill(model.isDirty ? Color.orange : Color.secondary.opacity(0.35))
                 .frame(width: 8, height: 8)
+            if let error = model.autosaveError {
+                Label("草稿保存失败，请手动保存", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundColor(.orange).help(error)
+            }
             Text(model.displayName)
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)

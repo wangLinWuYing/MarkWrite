@@ -156,16 +156,7 @@ final class OffscreenRenderer: NSObject, WKNavigationDelegate {
     /// 还没交付（回调没来）—— 关窗时据此决定「能不能拆」
     var isRunning: Bool { onRendered != nil }
 
-    /// 交给系统的打印面板（⌘P）。
-    ///
-    /// 为什么不拿 `makePDF` 的结果去拼打印视图：createPDF 出来的是一整条长纸，
-    /// 页边距、纸张大小、份数、双面、缩放全都不归系统管；打印时要么被裁掉右边，
-    /// 要么把一张 A4 高的长图塞进一页里缩成一条细线。WKWebView 自带
-    /// `printOperation(with:)`（内部就是 WKPrintingView），分页、页眉页脚、纸张与
-    /// 打印对话框都是系统给的，正文按纸张宽度重新排版。
-    ///
-    /// `completion(false)` 表示用户在打印面板里取消了；true 表示作业已经跑完。
-    /// 走的是同步的 `run()`（会一直转到面板关闭、作业结束），所以回调里可以立刻拆渲染器。
+    /// ⌘P 显示系统面板，分页与版式由用户的打印设置决定。
     func printPage(completion: @escaping (Bool) -> Void) {
         guard let webView else { completion(false); return }
         // 用副本：直接改 NSPrintInfo.shared 会把页边距改成本次的值，下次打印 / 别的文档都受影响
@@ -188,17 +179,87 @@ final class OffscreenRenderer: NSObject, WKNavigationDelegate {
         completion(op.run())
     }
 
-    /// 生成 PDF（整篇，不截断）
+    /// 逐页指定 WebKit 的取景范围，默认范围只含首屏。按行框避开文字，保留 PDF 文本层。
     func makePDF(completion: @escaping (Data?) -> Void) {
         guard let webView else { completion(nil); return }
-        let config = WKPDFConfiguration()
-        webView.createPDF(configuration: config) { result in
-            DispatchQueue.main.async {
-                switch result {
-                case .success(let data): completion(data)
-                case .failure: completion(nil)
+        let layout = """
+        (function() {
+            const content = document.getElementById('content');
+            if (!content) return null;
+            const style = document.createElement('style');
+            style.textContent = '.markdown-body{padding:0!important;max-width:none!important} pre{white-space:pre-wrap!important;overflow-wrap:anywhere} img,svg{max-height:1080px;object-fit:contain} table{display:table;table-layout:fixed;width:100%;overflow-wrap:anywhere}';
+            document.head.appendChild(style);
+            const width = document.documentElement.clientWidth;
+            const height = Math.ceil(content.getBoundingClientRect().bottom + window.scrollY);
+            const limit = Math.floor(width * (841.89 - 72) / (595.28 - 72));
+            if (limit < 100) return null;
+            const spans = [];
+            const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+            const range = document.createRange();
+            function add(r) {
+                if (r.height > 0 && r.width > 0 && r.height < limit)
+                    spans.push([Math.floor(r.top + window.scrollY), Math.ceil(r.bottom + window.scrollY)]);
+            }
+            while (walker.nextNode()) {
+                range.selectNodeContents(walker.currentNode);
+                for (const r of range.getClientRects()) add(r);
+            }
+            content.querySelectorAll('img,svg,tr,h1,h2,h3').forEach(el => add(el.getBoundingClientRect()));
+            spans.sort((a,b) => a[0] - b[0]);
+            let pages = [width, 0], start = 0, index = 0;
+            while (start + limit < height) {
+                let edge = start + limit;
+                while (index < spans.length && spans[index][0] < edge) {
+                    const [top,bottom] = spans[index++];
+                    if (bottom > edge && top > start) edge = top;
+                }
+                pages.push(edge);
+                start = edge;
+            }
+            pages.push(Math.max(start+1,height));
+            return pages;
+        })()
+        """
+        webView.evaluateJavaScript(layout) { value, _ in
+            guard let dimensions = value as? [NSNumber], dimensions.count >= 3,
+                  let output = NSMutableData(capacity: 65536),
+                  let consumer = CGDataConsumer(data: output) else { completion(nil); return }
+            let width = CGFloat(dimensions[0].doubleValue)
+            var page = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
+            guard width > 0, let pdf = CGContext(consumer: consumer, mediaBox: &page, nil) else {
+                completion(nil); return
+            }
+            let scale = (page.width - 72) / width
+            func render(_ index: Int) {
+                if index + 1 == dimensions.count {
+                    pdf.closePDF()
+                    completion(output as Data)
+                    return
+                }
+                let top = CGFloat(dimensions[index].doubleValue)
+                let height = CGFloat(dimensions[index + 1].doubleValue) - top
+                let config = WKPDFConfiguration()
+                config.rect = CGRect(x: 0, y: top, width: width, height: height)
+                webView.createPDF(configuration: config) { result in
+                    guard case .success(let data) = result, let provider = CGDataProvider(data: data as CFData),
+                          let document = CGPDFDocument(provider), let slice = document.page(at: 1) else {
+                        pdf.closePDF()
+                        completion(nil)
+                        return
+                    }
+                    let box = slice.getBoxRect(.mediaBox)
+                    pdf.beginPDFPage(nil)
+                    pdf.saveGState()
+                    pdf.translateBy(x: 36, y: page.height - 36 - height * scale)
+                    pdf.scaleBy(x: scale, y: scale)
+                    pdf.translateBy(x: -box.minX, y: -box.minY)
+                    pdf.drawPDFPage(slice)
+                    pdf.restoreGState()
+                    pdf.endPDFPage()
+                    render(index + 1)
                 }
             }
+            render(1)
         }
     }
 

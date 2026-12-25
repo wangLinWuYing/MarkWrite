@@ -63,7 +63,8 @@ plutil -lint "$APP_BUNDLE/Contents/Info.plist" > /dev/null
 echo "  Info.plist 格式正确（版本 $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist") build $(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP_BUNDLE/Contents/Info.plist")）"
 
 echo "▸ [5/5] 代码签名（ad-hoc）…"
-codesign --force --sign - "$APP_BUNDLE" 2>/dev/null || echo "  (ad-hoc 签名跳过，不影响本机运行)"
+codesign --force --sign - "$APP_BUNDLE"
+codesign --verify --strict "$APP_BUNDLE"
 
 echo ""
 echo "✅ 构建完成：$(pwd)/$APP_BUNDLE"

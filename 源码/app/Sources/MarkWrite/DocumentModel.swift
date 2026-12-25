@@ -347,48 +347,63 @@ final class DocumentModel: ObservableObject, Identifiable {
     /// 每次重排 +1，闭包里认不出新令牌就直接退出。没有这一层，连打二十个字就是
     /// 二十次三秒后的写盘；而且按 ⌘S 清掉草稿之后，队里那份旧快照还会把草稿写回来。
     private var autosaveToken = 0
+    private(set) var recoveryFile: URL?
+    @Published var autosaveError: String?
+    private var firstPendingEdit: DispatchTime?
 
     func scheduleAutosave() {
+        guard !isProgrammaticChange, isDirty, Prefs.autosaveEnabled else { return }
         autosaveWork?.cancel()
+        let start = firstPendingEdit ?? .now()
+        firstPendingEdit = start
         autosaveToken += 1
         let token = autosaveToken
         let work = DispatchWorkItem { [weak self] in
             guard let self, token == self.autosaveToken else { return }
+            self.firstPendingEdit = nil
             Autosave.shared.save(model: self)
         }
         autosaveWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        // 停笔 3 秒写盘，持续输入时不让防抖无限推迟保存。
+        DispatchQueue.main.asyncAfter(deadline: min(.now() + 3, start + 15), execute: work)
     }
 
     func clearAutosave() {
         autosaveWork?.cancel()
         autosaveWork = nil
         autosaveToken += 1          // 作废已排队的那次快照，别在清掉之后又写回来
-        Autosave.shared.clear(for: instanceID)
+        firstPendingEdit = nil
+        Autosave.shared.clear(for: instanceID, recoveryFile: recoveryFile)
+        recoveryFile = nil
+        autosaveError = nil
     }
 
     /// 崩溃恢复：优先回挂原路径，内容以草稿为准并标记未保存
-    func restore(from draft: RecoveryDraft) {
+    func restore(from draft: RecoveryDraft, recoveryFile: URL) {
+        self.recoveryFile = recoveryFile
         // 同 setContent：上一份文档的后台渲染可能还在队列里，generation 不推进，
         // 它的 HTML / 大纲会在草稿内容之后写回来（预览里是上一篇的稿子）。
         cancelRender()
         // 同 setContent：先定 fileURL，预览才能在正确目录里解析相对图片
-        if let p = draft.originalPath, FileManager.default.fileExists(atPath: p) {
-            fileURL = URL(fileURLWithPath: p)
+        if let original = draft.safeOriginal {
+            fileURL = original
             restoredName = nil
         } else {
             fileURL = nil
-            restoredName = draft.name
+            if draft.originalPath == nil {
+                restoredName = draft.name
+            } else {
+                let name = draft.name as NSString
+                let ext = name.pathExtension.isEmpty ? "md" : name.pathExtension
+                restoredName = name.deletingPathExtension + "（恢复副本）." + ext
+            }
         }
         isProgrammaticChange = true
         text = draft.text
         isProgrammaticChange = false
         isDirty = true
-        // 草稿内容是「磁盘上的旧版 + 没存下的改动」，跟磁盘现状本来就对不上 ——
-        // 但这里在意的只是「从现在起磁盘还会不会被别人改」，所以基线取此刻的磁盘状态，
-        // 而不是草稿保存那一刻的。取 nil（完全不做检测）反而会让恢复出来的稿子
-        // 在整个会话里都对外部修改一无所知，那正是丢稿最危险的场景。
-        diskStamp = fileURL.flatMap { DiskStamp.read($0) }
+        // 复用崩溃前的基线，不能把恢复期间发生的外部改动当作已确认。
+        diskStamp = fileURL == nil ? nil : draft.baseline
         externalPromptedStamp = nil
         externalMissingReported = false
         externalCheckGeneration += 1
@@ -995,12 +1010,18 @@ final class DocumentModel: ObservableObject, Identifiable {
             return true
         }
         do {
+            let before = DiskStamp.read(url)
             let read = try readString(url)
+            guard let before, before == DiskStamp.read(url) else {
+                presentError("无法稳定读取文件", "文件已移动或在读取期间发生变化，请重试。")
+                return false
+            }
             // 「不保存」的意向到这里才兑现。以前调用方一律在 load 之前 commitDiscard，
             // 一旦读失败（编码不支持 / 没有权限 / 文件刚被删），旧文档已经被标成「已保存」，
             // 草稿也删了 —— 关窗和 ⌘Q 都不再提示，改了半天的内容就这么没了。
             commitDiscard()
             setContent(read.text, url: url, encoding: read.encoding)
+            diskStamp = before
             RecentFiles.shared.push(url)
             return true
         } catch {
@@ -1193,15 +1214,15 @@ final class DocumentModel: ObservableObject, Identifiable {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "“\(displayName)”在磁盘上已被其他程序修改"
-        alert.informativeText = "编辑器里的这一版是在那之后改的。覆盖保存会丢掉磁盘上那一版；载入磁盘版本会丢掉编辑器里未保存的改动。想两个都留，就点「取消」再用 ⌘⇧S 另存。"
-        alert.addButton(withTitle: "覆盖保存")
+        alert.informativeText = "覆盖保存会丢失磁盘上的新版。要保留两份，请取消后按 ⌘⇧S 另存。"
         alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "覆盖保存")
         alert.addButton(withTitle: "载入磁盘版本")
         let response = alert.runModal()
         // 同 confirmDiscard：模态框关掉后焦点落在窗口上，不还回去就得再点一下正文才写得了字
         WindowManager.shared.focusActiveEditor(preferring: self)
         switch response {
-        case .alertFirstButtonReturn:
+        case .alertSecondButtonReturn:
             return true
         case .alertThirdButtonReturn:
             // 载入会丢弃编辑器里的改动，得再确认一次 —— 这是「丢掉一整篇稿」的按钮，
@@ -1285,7 +1306,7 @@ final class DocumentModel: ObservableObject, Identifiable {
     // MARK: 外部修改检测
 
     /// 上次读 / 写这个文件时记下的磁盘戳；nil 表示无从比较（新建的空白文档）
-    private var diskStamp: DiskStamp?
+    private(set) var diskStamp: DiskStamp?
     /// 每次都重新 stat 一次太啰嗦，也挡不住「读到一半文件又被改写」：用代计数作废过期的回传
     private var externalCheckGeneration = 0
     /// 正在弹「磁盘上的文件变了」的确认框时不再进第二个
@@ -1345,7 +1366,7 @@ final class DocumentModel: ObservableObject, Identifiable {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "“\(displayName)”在磁盘上被其他程序修改了"
-            alert.informativeText = "编辑器里还有未保存的改动。载入磁盘版本会丢弃这些改动；保留当前内容的话，⌘S 会把磁盘上的那一版覆盖掉。"
+            alert.informativeText = "编辑器里还有未保存的改动。载入磁盘版本会丢弃这些改动；保留当前内容后，保存时会再次确认是否覆盖。"
             alert.addButton(withTitle: "保留我的内容")
             alert.addButton(withTitle: "载入磁盘版本")
             alert.addButton(withTitle: "稍后处理")
@@ -1354,10 +1375,15 @@ final class DocumentModel: ObservableObject, Identifiable {
             WindowManager.shared.focusActiveEditor(preferring: self)
             switch response {
             case .alertFirstButtonReturn:
-                // 以后按这个新戳比对：同一版不再提示，真正再被改一次还会提示。
-                diskStamp = current ?? diskStamp
+                // 仅去重弹窗，不能把“保留”视为同意覆盖。
+                break
             case .alertSecondButtonReturn:
-                _ = load(url)   // 读失败会自己弹错误框，当前内容仍是脏的
+                let confirm = NSAlert()
+                confirm.alertStyle = .warning
+                confirm.messageText = "放弃当前未保存的改动并载入磁盘版本？"
+                confirm.addButton(withTitle: "取消")
+                confirm.addButton(withTitle: "放弃并载入")
+                if confirm.runModal() == .alertSecondButtonReturn { _ = load(url) }
             default:
                 break
             }
@@ -1477,24 +1503,32 @@ final class DocumentModel: ObservableObject, Identifiable {
             defer { if self == nil { renderer.tearDown() } }
             let html = HTMLTemplate.exportDocument(title: baseName, body: body)
             do {
-                let attr = try NSAttributedString(
-                    data: html.data(using: .utf8) ?? Data(),
-                    options: [.documentType: NSAttributedString.DocumentType.html],
-                    documentAttributes: nil
-                )
-                // .documentType 的值是 UTI 字符串；直接从 UTType 取，别手写字面量
-                let docUTI = UTType(filenameExtension: "docx")?.identifier
-                    ?? "org.openxmlformats.wordprocessingml.document"
-                let docAttrs: [NSAttributedString.DocumentAttributeKey: Any] = [
-                    .documentType: docUTI
-                ]
-                let wrapper = try attr.fileWrapper(from: NSRange(location: 0, length: attr.length), documentAttributes: docAttrs)
-                try wrapper.write(to: url, options: .atomic, originalContentsURL: nil)
+                try Self.writeWord(html: html, to: url)
             } catch {
                 self?.presentError("导出 Word 失败", "当前系统未能直接生成 .docx（\(error.localizedDescription)）。可先导出 HTML，用 Pages / Word 打开后另存。")
             }
             self?.endExport(renderer)
         }
+    }
+
+    static func writeWord(html: String, to url: URL) throws {
+        // Word 不认识 macOS 的私有系统字体名，导入前在模板头改用可移植的字体。
+        var compatible = html
+        if let head = html.range(of: "</head>") {
+            let style = String(html[..<head.lowerBound]).replacingOccurrences(
+                of: "font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Text\", ",
+                with: "font-family: \"Helvetica Neue\", ")
+            compatible = style + html[head.lowerBound...]
+        }
+        let attr = try NSAttributedString(
+            data: Data(compatible.utf8),
+            options: [.documentType: NSAttributedString.DocumentType.html],
+            documentAttributes: nil
+        )
+        // AppKit 写入器接收 NSOfficeOpenXML，传入扩展名对应的 UTI 会报 66062。
+        let data = try attr.data(from: NSRange(location: 0, length: attr.length),
+                                 documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML])
+        try data.write(to: url, options: .atomic)
     }
 
     /// 交互式截屏（⌘⌥V）：系统截图 → 自动入库 → 插入相对引用
@@ -1593,61 +1627,111 @@ final class DocumentModel: ObservableObject, Identifiable {
     // MARK: 导出
 
     /// v4.0：整书导出 EPUB（工作区 → 一本书）
+    func unsavedChapters(in root: URL) -> [DocumentModel] {
+        var dirty: [DocumentModel] = []
+        WindowManager.shared.forEachModel { model in
+            guard model.isDirty else { return }
+            if let file = model.fileURL {
+                if Self.pathContains(root, file) { dirty.append(model) }
+            } else if model === self || Self.sameFile(model.workspaceURL, root) {
+                dirty.append(model)
+            }
+        }
+        return dirty
+    }
+
+    private var exportingBook = false
+
     func exportEpub() {
-        guard let root = effectiveWorkspaceURL, FileManager.default.fileExists(atPath: root.path) else {
+        guard !exportingBook else { return }
+        guard let root = effectiveWorkspaceURL, Self.folderExists(root) else {
             presentError("无法导出 EPUB", "请先打开一个文件或设置工作区（⌘⇧O）。")
             return
         }
+        let pending = unsavedChapters(in: root)
+        if !pending.isEmpty {
+            let prompt = NSAlert()
+            prompt.messageText = "有 \(pending.count) 份文稿尚未保存"
+            prompt.informativeText = "导出会读取磁盘内容。请将要收录的文稿保存到工作区内。\n\n" +
+                pending.prefix(8).map { $0.fileURL?.path ?? $0.displayName }.joined(separator: "\n")
+            prompt.addButton(withTitle: "保存并检查清单")
+            prompt.addButton(withTitle: "取消")
+            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+            for model in pending {
+                guard model.save() else { return }
+                guard let file = model.fileURL, Self.pathContains(root, file) else {
+                    presentError("文稿已保存在工作区外", "请确认工作区范围后重新导出。")
+                    return
+                }
+            }
+        }
+        exportingBook = true
+        cursorInfo = "正在检查章节…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let scan = Result { try EpubExporter.collectSources(root: root) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.exportingBook = false
+                if self.cursorInfo == "正在检查章节…" { self.cursorInfo = "" }
+                guard WindowManager.shared.controller(for: self) != nil else { return }
+                do {
+                    let sources = try scan.get()
+                    guard !sources.isEmpty else { throw EpubExporter.ExportError("工作区中没有 Markdown 或文本文件。") }
+                    self.confirmBook(root: root, sources: sources)
+                } catch { self.presentError("检查工作区失败", error.localizedDescription) }
+            }
+        }
+    }
+
+    private func confirmBook(root: URL, sources: [EpubExporter.Source]) {
+        let title = root.lastPathComponent
+        let list = EpubSelection(sources)
+        guard list.confirm(title: title) else { return }
+        let chapters = list.selection
         let panel = NSSavePanel()
-        panel.message = "整书导出：工作区内全部 Markdown / 文本文件将按文件名自然排序合成为一本 EPUB"
-        panel.nameFieldStringValue = root.lastPathComponent + ".epub"
+        panel.message = "将 \(chapters.count) 章导出为 EPUB"
+        panel.nameFieldStringValue = title + ".epub"
         panel.allowedContentTypes = [UTType(filenameExtension: "epub") ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        // 整书导出以前是同步跑在主线程上的：几百个文件、几十张图的工作区，
-        // 点完「导出」之后 App 整个僵住十几秒，连「正在导出」都看不到，
-        // 用户以为卡死了就强退。现在放到后台队列，主线程只负责最后的提示框。
-        // EpubExporter 全程只碰 Foundation（解码 / 拼 XHTML / 打包 ZIP），
-        // 不碰 AppKit，可以安全地离开主线程。
-        exportEpubInFlight += 1
-        updateEpubBusy()
-        let bookTitle = root.lastPathComponent
+        guard Self.sameFile(effectiveWorkspaceURL, root), unsavedChapters(in: root).isEmpty else {
+            presentError("工作区或文稿已更改", "请确认已保存最新内容，再重新导出。")
+            return
+        }
+        exportingBook = true
+        cursorInfo = "正在导出 EPUB…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = EpubExporter.export(root: root, output: url, bookTitle: bookTitle)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.exportEpubInFlight = max(0, self.exportEpubInFlight - 1)
-                self.updateEpubBusy()
+            let result = EpubExporter.export(root: root, output: url, bookTitle: title, selection: chapters)
+            DispatchQueue.main.async { [weak self] in
+                self?.exportingBook = false
+                if self?.cursorInfo == "正在导出 EPUB…" { self?.cursorInfo = "" }
+                let alert = NSAlert()
                 switch result {
                 case .success(let report):
-                    let alert = NSAlert()
-                    alert.messageText = "EPUB 导出完成"
-                    // 300 篇上限是防呆，但静默截断会让人以为后面几十章「消失了」，必须说出来。
-                    // 截断标记跟着本次结果走，不再读 static —— 否则另一窗口刚导完的书会改写这里的提示。
-                    let truncated = report.truncated
-                        ? "\n\n注意：工作区文件超过 300 篇，本书只收录了前 300 篇。要收全请拆分工作区后再导出。" : ""
-                    alert.informativeText = "共收录 \(report.chapterCount) 章。\n\(url.path)\(truncated)"
+                    alert.messageText = report.warnings.isEmpty ? "EPUB 导出完成" : "EPUB 已导出，部分图片未打包"
+                    alert.informativeText = "共收录 \(report.chapterCount) 章。\n\(url.path)"
+                    if !report.warnings.isEmpty {
+                        alert.alertStyle = .warning
+                        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 130))
+                        scroll.hasVerticalScroller = true
+                        let text = NSTextView(frame: scroll.bounds)
+                        text.string = report.warnings.joined(separator: "\n")
+                        text.isEditable = false
+                        scroll.documentView = text
+                        alert.accessoryView = scroll
+                    }
                     alert.addButton(withTitle: "在访达中显示")
                     alert.addButton(withTitle: "好")
                     if alert.runModal() == .alertFirstButtonReturn {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     }
-                    // 弹框是模态的：关掉之后键盘焦点落在窗口上而不是编辑器里
-                    WindowManager.shared.focusActiveEditor(preferring: self)
                 case .failure(let error):
-                    self.presentError("导出 EPUB 失败", error.localizedDescription)
+                    alert.alertStyle = .warning
+                    alert.messageText = "导出 EPUB 失败"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
                 }
+                WindowManager.shared.focusActiveEditor(preferring: self)
             }
-        }
-    }
-
-    /// 正在跑的 EPUB 导出数量（可能同时导两本：一本在后台打包，用户又点了另一本）
-    private var exportEpubInFlight = 0
-
-    private func updateEpubBusy() {
-        if exportEpubInFlight > 0 {
-            cursorInfo = "正在导出 EPUB…"
-        } else if cursorInfo == "正在导出 EPUB…" {
-            cursorInfo = ""
         }
     }
 
@@ -1718,8 +1802,7 @@ final class DocumentModel: ObservableObject, Identifiable {
         panel.nameFieldStringValue = baseName + ".pdf"
         panel.allowedContentTypes = [.pdf]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        // 以前直接截预览视图：预览关着就报「组件未就绪」，深色主题下导出黑底 PDF，
-        // 预览只显示半篇时 PDF 也只有半篇。现在走离屏渲染 + 整页打印。
+        // 独立的浅色离屏视图按 A4 分页，与预览的滚动位置无关。
         let rawBody = inlineLocalImages(MarkdownRenderer.render(text), docDir: fileURL?.deletingLastPathComponent())
         beginExportRender(body: rawBody) { [weak self] renderer, _ in
             renderer.makePDF { [weak self] data in
@@ -1728,7 +1811,7 @@ final class DocumentModel: ObservableObject, Identifiable {
                 // 用户以为文件在目标位置，实际什么也没写出来，连个错误都没有。
                 guard let self else {
                     defer { renderer.tearDown() }
-                    if let data { try? data.write(to: url) }
+                    if let data { try? data.write(to: url, options: .atomic) }
                     return
                 }
                 defer { self.endExport(renderer) }
@@ -1737,7 +1820,7 @@ final class DocumentModel: ObservableObject, Identifiable {
                     return
                 }
                 do {
-                    try data.write(to: url)
+                    try data.write(to: url, options: .atomic)
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 } catch {
                     self.presentError("导出失败", error.localizedDescription)

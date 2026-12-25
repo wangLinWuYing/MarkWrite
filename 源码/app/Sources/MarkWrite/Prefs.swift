@@ -27,7 +27,16 @@ enum ThemeMode: Int {
 // MARK: - 偏好存取（UserDefaults 封装）
 
 enum Prefs {
-    private static let d = UserDefaults.standard
+    // 窗口回归会切换工作区，不能污染用户的最近文件和首次启动状态。
+    private static let d: UserDefaults = {
+        if CommandLine.arguments.contains("--apptest") {
+            let domain = "com.alin.markwrite.apptest"
+            let defaults = UserDefaults(suiteName: domain)!
+            defaults.removePersistentDomain(forName: domain)
+            return defaults
+        }
+        return .standard
+    }()
 
     static var defaultFontSize: CGFloat {
         get {

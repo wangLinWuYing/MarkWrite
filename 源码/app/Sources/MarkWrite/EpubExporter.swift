@@ -19,96 +19,61 @@ enum EpubExporter {
         let mime: String
     }
 
-    /// 一本待写的书：章节、图片、是否被 300 篇上限截断。
-    /// 以前章节和图片分别躺在 `lastAssets` 这样的 static 变量里，`buildEpub` 再去读 ——
-    /// 两次导出只要有一点重叠（工作区导出 + 另一窗口导出），图片就可能串到别人的书里。
-    /// 现在全部按值传递，没有任何跨调用的共享状态。
     struct Book {
         let chapters: [Chapter]
         let assets: [Asset]
-        let truncated: Bool
+        var warnings: [String] = []
     }
 
     struct ExportReport {
         let chapterCount: Int
-        /// 工作区文件超过上限、只收录了前 maxFiles 篇
-        let truncated: Bool
+        let warnings: [String]
     }
 
-    // MARK: 对外入口
-
-    @discardableResult
-    static func export(root: URL, output: URL, bookTitle: String? = nil) -> Result<ExportReport, Error> {
+    static func export(root: URL, output: URL, bookTitle: String? = nil,
+                       selection: [Source]? = nil) -> Result<ExportReport, Error> {
         do {
-            let book = buildBook(root: root)
-            guard !book.chapters.isEmpty else {
-                return .failure(NSError(domain: "mw.epub", code: 1,
-                                        userInfo: [NSLocalizedDescriptionKey: "工作区中没有可收录的 Markdown / 文本文件"]))
+            let selected: [Source]
+            var warnings: [String] = []
+            if let selection {
+                selected = selection
+            } else {
+                let list = try collectSources(root: root)
+                for item in list where item.issue != nil || item.reference {
+                    warnings.append("\(item.path) · \(item.issue ?? "参考资料未选入")")
+                }
+                selected = list.filter { $0.issue == nil && !$0.reference }
             }
+            guard output.pathExtension.lowercased() == "epub" else {
+                throw ExportError("输出文件名应以 .epub 结尾。")
+            }
+            try validate(selected)
+            let book = try buildBook(sources: selected)
             let data = buildEpub(book: book, bookTitle: bookTitle ?? root.lastPathComponent)
-            // 空包说明体积越过了 ZIP32 的 4 GiB 上限：宁可明确报错，也不写一个打不开的 .epub
-            guard !data.isEmpty else {
-                return .failure(NSError(domain: "mw.epub", code: 2, userInfo: [NSLocalizedDescriptionKey:
-                    "书太大了（超过 4 GB），无法写入单个 EPUB。请减少内嵌图片，或拆成两本书分别导出。"]))
-            }
+            guard !data.isEmpty else { throw ExportError("超出 ZIP 格式的容量或条目上限，请分卷导出。") }
+            try validate(selected)
             try data.write(to: output, options: .atomic)
-            return .success(ExportReport(chapterCount: book.chapters.count, truncated: book.truncated))
-        } catch {
-            return .failure(error)
-        }
+            return .success(ExportReport(chapterCount: book.chapters.count, warnings: warnings + book.warnings))
+        } catch { return .failure(error) }
     }
 
-    // MARK: 章节收集
-
-    /// 收集结果带上「是否被截断」，不再往 static 变量里塞
-    static func collectSources(root: URL, maxFiles: Int = 300) -> (files: [URL], truncated: Bool) {
-        var files: [URL] = []
-        var queue = [root]
-        var cursor = 0
-        // 游标走队首，不用 removeFirst()（每次都要把整个数组往前挪一格）
-        while cursor < queue.count, files.count < maxFiles {
-            let dir = queue[cursor]
-            cursor += 1
-            let items = (try? FileManager.default.contentsOfDirectory(
-                at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
-            for item in items {
-                if DocumentModel.workspaceSkipDirs.contains(item.lastPathComponent) { continue }
-                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-                if isDir { queue.append(item) }
-                else if DocumentModel.workspaceTextExts.contains(item.pathExtension.lowercased()) { files.append(item) }
-            }
-        }
-        let truncated = files.count >= maxFiles
-        let rootPath = root.path + "/"
-        let sorted = files
-            .map { (url: $0, rel: String($0.path.dropFirst(rootPath.count))) }
-            .sorted { $0.rel.localizedStandardCompare($1.rel) == .orderedAscending }
-            .map { $0.url }
-        return (sorted, truncated)
-    }
-
-    static func buildBook(root: URL) -> Book {
-        let (sources, truncated) = collectSources(root: root)
-
-        // 第一遍：给每个文件分配章节文件名，建立「源文件路径 → 章节」映射（跨章链接改写用）
-        var plans: [(url: URL, fileRef: String, text: String, fallback: String)] = []
+    static func buildBook(sources: [Source]) throws -> Book {
         var refByPath: [String: String] = [:]
-        for (idx, url) in sources.enumerated() {
-            guard let data = try? Data(contentsOf: url) else { continue }
-            // 与打开文件共用解码回退：UTF-8 解不了的 GB18030 稿子以前会整章变成替换符
-            guard let text = DocumentModel.decodeText(data) else { continue }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            let fileRef = String(format: "text/chap-%03d.xhtml", idx + 1)
-            refByPath[url.resolvingSymlinksInPath().path] = fileRef
-            plans.append((url, fileRef, text, (url.lastPathComponent as NSString).deletingPathExtension))
+        for (idx, source) in sources.enumerated() {
+            refByPath[source.url.resolvingSymlinksInPath().path] = String(format: "text/chap-%03d.xhtml", idx + 1)
         }
-
+        var warnings: [String] = []
         var chapters: [Chapter] = []
         var usedTitles = Set<String>()
         var assets: [String: Asset] = [:]
         var usedAssetHrefs = Set<String>()
 
-        for plan in plans {
+        for source in sources {
+            guard let fileRef = refByPath[source.url.resolvingSymlinksInPath().path] else { throw ExportError(source.path) }
+            let text: String
+            do { text = try readText(source.url) }
+            catch { throw ExportError("\(source.path) · \(error.localizedDescription)") }
+            let plan = (url: source.url, fileRef: fileRef, text: text, fallback: source.url.deletingPathExtension().lastPathComponent)
             let (title, body) = splitTitleAndBody(plan.text, fallback: plan.fallback)
             var unique = title
             var n = 2
@@ -119,11 +84,11 @@ enum EpubExporter {
             var html = rewriteChapterLinks(body, sourceDir: plan.url.deletingLastPathComponent(),
                                            refByPath: refByPath, currentRef: plan.fileRef)
             html = packImages(html, sourceDir: plan.url.deletingLastPathComponent(),
-                              assets: &assets, usedHrefs: &usedAssetHrefs)
+                              assets: &assets, usedHrefs: &usedAssetHrefs, warn: { warnings.append(source.path + " · " + $0) })
             chapters.append(Chapter(fileRef: plan.fileRef, title: unique,
                                     xhtml: chapterXHTML(title: unique, bodyHTML: html)))
         }
-        return Book(chapters: chapters, assets: Array(assets.values), truncated: truncated)
+        return Book(chapters: chapters, assets: Array(assets.values), warnings: warnings)
     }
 
     /// 跨章链接：Markdown 里指向工作区内另一篇文档的相对链接，改写为对应章节文件
@@ -137,7 +102,8 @@ enum EpubExporter {
         for m in matches.reversed() {
             let raw = m.group(1, in: ns)
             if raw.contains("://") || raw.hasPrefix("mailto:") { continue }
-            let decoded = raw.removingPercentEncoding ?? raw
+            let unescaped = raw.replacingOccurrences(of: "&amp;", with: "&")
+            let decoded = unescaped.removingPercentEncoding ?? unescaped
             let target = URL(fileURLWithPath: decoded, relativeTo: sourceDir).standardizedFileURL
             let anchor = m.group(2, in: ns)
             guard let ref = refByPath[target.resolvingSymlinksInPath().path] else { continue }
@@ -173,7 +139,7 @@ enum EpubExporter {
 
     /// 本地图片打包进 EPUB：读文件、按 PNG/JPEG/GIF/SVG/WebP 定 MIME，重名自动加序号
     private static func packImages(_ html: String, sourceDir: URL,
-                                   assets: inout [String: Asset], usedHrefs: inout Set<String>) -> String {
+                                   assets: inout [String: Asset], usedHrefs: inout Set<String>, warn: (String) -> Void) -> String {
         // 只认 <img 的 src：全文匹配 src="…" 会把页内脚本 / SVG 里的同名属性也算进来
         guard let re = try? NSRegularExpression(pattern: "<img\\b[^>]*?\\ssrc=\"([^\"]+)\"", options: []) else { return html }
         let ns = html as NSString
@@ -184,7 +150,8 @@ enum EpubExporter {
             let lower = raw.lowercased()
             // 网络图片与 data: 图片保持原样（EPUB 允许远程资源，且 data: 在部分阅读器上不显示）
             if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:") { continue }
-            let decoded = raw.removingPercentEncoding ?? raw
+            let unescaped = raw.replacingOccurrences(of: "&amp;", with: "&")
+            let decoded = unescaped.removingPercentEncoding ?? unescaped
             let file: URL
             if decoded.hasPrefix("/") {
                 file = URL(fileURLWithPath: decoded)
@@ -196,8 +163,10 @@ enum EpubExporter {
             let ext = file.pathExtension.lowercased()
             // 不是图片就别往书里塞：default 曾经把 notes.txt / 目录也当 image/png 打包，
             // 阅读器打开就是一张破图，而且整个文件仍占着 EPUB 体积。
-            guard DocumentModel.imageExts.contains(ext) else { continue }
-            guard let data = try? Data(contentsOf: file) else { continue }
+            guard DocumentModel.imageExts.contains(ext), let data = try? Data(contentsOf: file), !data.isEmpty else {
+                warn("图片未打包：\(decoded)")
+                continue
+            }
             let mime: String
             switch ext {
             case "jpg", "jpeg": mime = "image/jpeg"
@@ -473,10 +442,8 @@ func runEpubExportAndExit(root: String, output: String) -> Never {
     }
     switch EpubExporter.export(root: rootURL, output: URL(fileURLWithPath: output)) {
     case .success(let report):
-        // 这里以前打印的是整个 ExportReport 结构（改成值类型后字符串插值走默认反射，
-        // 输出成了 `ExportReport(chapterCount: 12, truncated: false)`，脚本按 chapters= 取值就取不到了）
-        let truncated = report.truncated ? " truncated=1" : ""
-        print("EPUB-OK chapters=\(report.chapterCount)\(truncated) output=\(output)")
+        for warning in report.warnings { FileHandle.standardError.write(Data("EPUB-WARN \(warning)\n".utf8)) }
+        print("EPUB-OK chapters=\(report.chapterCount) output=\(output)")
         exit(0)
     case .failure(let error):
         FileHandle.standardError.write(Data("EPUB-FAIL: \(error.localizedDescription)\n".utf8))

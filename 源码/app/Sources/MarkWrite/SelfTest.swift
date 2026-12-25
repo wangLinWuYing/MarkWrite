@@ -698,8 +698,7 @@ func runSelfTestAndExit() -> Never {
         do {
             let book = EpubExporter.Book(
                 chapters: [EpubExporter.Chapter(fileRef: "text/chap-001.xhtml", title: "一", xhtml: "<html/>")],
-                assets: [EpubExporter.Asset(href: "images/Tom & Jerry.png", data: Data("z".utf8), mime: "image/png")],
-                truncated: false)
+                assets: [EpubExporter.Asset(href: "images/Tom & Jerry.png", data: Data("z".utf8), mime: "image/png")])
             let data = EpubExporter.buildEpub(book: book, bookTitle: "书")
             let opf = (MiniZip.read(data) ?? []).first { $0.name == "OEBPS/content.opf" }
             let opfStr = opf.map { String(decoding: $0.data, as: UTF8.self) } ?? ""
@@ -1297,6 +1296,8 @@ func runSelfTestAndExit() -> Never {
     }
 
     print("")
+    print("== 4.3.1 整书导出和恢复保护 ==")
+    checkRelease431(report)
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

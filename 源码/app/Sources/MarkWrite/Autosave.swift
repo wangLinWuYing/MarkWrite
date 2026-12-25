@@ -9,6 +9,14 @@ struct RecoveryDraft: Codable {
     var originalPath: String?
     var date: Date
     var text: String
+    var baseline: DiskStamp? = nil
+
+    // 旧版草稿没有基线，或原文件已被替换时，按副本恢复，避免把别人的新稿覆盖。
+    var safeOriginal: URL? {
+        guard let path = originalPath, let baseline else { return nil }
+        let url = URL(fileURLWithPath: path)
+        return DiskStamp.read(url) == baseline ? url : nil
+    }
 }
 
 final class Autosave {
@@ -47,34 +55,41 @@ final class Autosave {
             name: model.displayName,
             originalPath: model.fileURL?.path,
             date: Date(),
-            text: model.text
+            text: model.text,
+            baseline: model.diskStamp
         )
         stateLock.lock()
         let generation = (writeGeneration[id] ?? 0) + 1
         writeGeneration[id] = generation
         stateLock.unlock()
-        let dest = fileURL(for: id)
-        ioQueue.async { [weak self] in
+        let dest = model.recoveryFile ?? fileURL(for: id)
+        ioQueue.async { [weak self, weak model] in
             guard let self else { return }
             self.stateLock.lock()
             let current = self.writeGeneration[id] ?? 0
             self.stateLock.unlock()
             // 排队期间已经保存 / 换了文档：这份快照是对旧内容的，写下去等于复活一份旧稿
             guard current == generation else { return }
+            let message: String?
             do {
                 let data = try JSONEncoder().encode(draft)
                 try data.write(to: dest, options: .atomic)
-            } catch {
-                // 静默失败：自动保存不打扰写作
+                message = nil
+            } catch { message = error.localizedDescription }
+            DispatchQueue.main.async { [weak model] in
+                self.stateLock.lock()
+                let valid = self.writeGeneration[id] == generation
+                self.stateLock.unlock()
+                if valid { model?.autosaveError = message }
             }
         }
     }
 
-    func clear(for id: UUID) {
+    func clear(for id: UUID, recoveryFile: URL? = nil) {
         stateLock.lock()
         writeGeneration[id, default: 0] += 1
         stateLock.unlock()
-        let target = fileURL(for: id)
+        let target = recoveryFile ?? fileURL(for: id)
         // 同步等在这条队列上：等的是「之前排进去的写入先做完」，否则删完之后写入才落地，
         // 草稿又冒出来。一次写入几毫秒，只在保存 / 换文档时走。
         ioQueue.sync {
@@ -108,8 +123,7 @@ final class Autosave {
         for f in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where f.pathExtension == "json" {
             guard let data = try? Data(contentsOf: f),
                   let draft = try? JSONDecoder().decode(RecoveryDraft.self, from: data) else {
-                // 半截文件（崩溃时正好写到一半）：留着也没法恢复，顺手清掉
-                try? FileManager.default.removeItem(at: f)
+                // 读取失败可能是临时权限或版本问题，保留原始文件以便人工恢复。
                 continue
             }
             if Self.isRedundant(draft) {

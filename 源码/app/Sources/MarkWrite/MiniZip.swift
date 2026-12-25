@@ -40,6 +40,7 @@ enum MiniZip {
     // MARK: 写入
 
     static func archive(_ entries: [Entry]) -> Data {
+        guard entries.count <= 0xFFFE else { return Data() }
         var out = Data()
         var central = Data()
         var count: UInt16 = 0
@@ -54,9 +55,6 @@ enum MiniZip {
         let dosTime = UInt16(((comp.hour ?? 0) << 11) | ((comp.minute ?? 0) << 5) | ((comp.second ?? 0) / 2))
 
         for entry in entries {
-            // 条目数也是 UInt16（中央目录尾部只记 16 位），多出来的直接不写。
-            // 上限取 0xFFFE：0xFFFF 是 zip64 的哨兵值，而这里并不写 zip64 记录。
-            guard count < 0xFFFE else { break }
             let nameBytes = Data(entry.name.utf8)
             // ZIP 字段宽度是 UInt16/UInt32：超了会悄悄截断，写出来的包连自己都读不回来。
             // 必须按「追加之后」的总量判断：以前只查追加前的 out.count，两个超大条目
@@ -65,7 +63,7 @@ enum MiniZip {
             guard nameBytes.count <= 0xFFFF,
                   entryTotal <= Int(UInt32.max) - 4096,
                   out.count + entryTotal <= Int(UInt32.max) - 4096,
-                  central.count + 46 + nameBytes.count <= Int(UInt32.max) - 4096 else { continue }
+                  out.count + entryTotal + central.count + 46 + nameBytes.count + 22 < Int(UInt32.max) else { return Data() }
             let crc = crc32(entry.data)
             let size = UInt32(entry.data.count)
             let offset = UInt32(out.count)

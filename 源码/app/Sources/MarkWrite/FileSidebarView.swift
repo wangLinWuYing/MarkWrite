@@ -103,7 +103,7 @@ struct FileSidebarView: View {
                 workspaceTreeList
             }
         }
-        // 挂在最外层而不是树列表上：树为空时那个 List 根本不在视图层级里，
+        // 挂在最外层，避免树为空时没有订阅者。
         // 第一份扫出来的树到达时没有订阅者，顶层目录就再也不会自动展开
         // （侧栏停在一排折起来的文件夹上，看起来像「工作区没打开」）。
         .onAppear { autoExpandTopLevel(model.workspaceTree) }
@@ -118,6 +118,16 @@ struct FileSidebarView: View {
         guard autoExpandedRoot != root else { return }
         autoExpandedRoot = root
         for n in tree where n.isDir { expandedDirs.insert(n.url.path) }
+    }
+
+    // DisclosureGroup 在原生表格构建行时展开会重入 NSTableView delegate。
+    // 普通滚动容器按需创建可见行，不在表格回调里改动层级。
+    private func sidebarRows<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3, content: rows)
+                .padding(8)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: 工作区树
@@ -149,7 +159,7 @@ struct FileSidebarView: View {
             }
             .frame(maxWidth: .infinity)
         } else {
-            List {
+            sidebarRows {
                 // 超过 2000 项时只显示了一部分：不说出来的话，用户翻遍侧栏找不到
                 // 某个文件，只会以为墨写把稿子弄丢了。
                 if model.treeTruncated {
@@ -161,7 +171,6 @@ struct FileSidebarView: View {
                     nodeRow(node, depth: 0)
                 }
             }
-            .listStyle(.sidebar)
         }
     }
 
@@ -169,9 +178,11 @@ struct FileSidebarView: View {
         if node.isDir {
             return AnyView(
                 DisclosureGroup(isExpanded: bindingFor(node.url)) {
-                    ForEach(node.children) { child in
-                        nodeRow(child, depth: depth + 1)
-                    }
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(node.children) { child in
+                            nodeRow(child, depth: depth + 1)
+                        }
+                    }.padding(.leading, 12)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: expandedDirs.contains(node.url.path) ? "folder.fill" : "folder")
@@ -255,7 +266,7 @@ struct FileSidebarView: View {
             }
             .frame(maxWidth: .infinity)
         } else {
-            List {
+            sidebarRows {
                 Section {
                     ForEach(model.workspaceSearchResults) { hit in
                         hitRow(hit)
@@ -275,7 +286,6 @@ struct FileSidebarView: View {
                     .font(.system(size: 11, weight: .medium))
                 }
             }
-            .listStyle(.sidebar)
         }
     }
 
@@ -305,7 +315,8 @@ struct FileSidebarView: View {
                 .foregroundColor(.primary.opacity(0.75))
                 .lineLimit(2)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 5)
         .contentShape(Rectangle())
         .onTapGesture { model.openSearchHit(hit) }
         .contextMenu {
@@ -332,10 +343,11 @@ struct FileSidebarView: View {
                     .frame(width: 6, height: 6)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 5)
         .contentShape(Rectangle())
         .onTapGesture { model.openSidebarFile(file.url) }
-        .listRowBackground(current ? Color.accentColor.opacity(0.12) : Color.clear)
+        .background(current ? Color.accentColor.opacity(0.12) : Color.clear)
         .contextMenu {
             Button("在新窗口中打开") { WindowManager.shared.openNewWindow(load: file.url) }
             Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
@@ -364,12 +376,11 @@ struct FileSidebarView: View {
             }
             .frame(maxWidth: .infinity)
         } else {
-            List {
+            sidebarRows {
                 ForEach(model.outline) { entry in
                     outlineRow(entry)
                 }
             }
-            .listStyle(.sidebar)
         }
     }
 
@@ -390,7 +401,8 @@ struct FileSidebarView: View {
             Spacer()
         }
         .padding(.leading, CGFloat((entry.level - 1) * 14))
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 5)
         .contentShape(Rectangle())
         .onTapGesture {
             model.navigate(toLine: entry.line)
@@ -398,7 +410,7 @@ struct FileSidebarView: View {
             // 只在前台窗口里夺焦点，别把另一个窗口的编辑器设成第一响应者。
             model.focusEditorIfFrontmost()
         }
-        .listRowBackground(active ? Color.accentColor.opacity(0.10) : Color.clear)
+        .background(active ? Color.accentColor.opacity(0.10) : Color.clear)
         .help("跳转到第 \(entry.line) 行")
     }
 }
