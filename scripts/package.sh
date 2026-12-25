@@ -9,9 +9,13 @@ version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist
 python3 scripts/version.py --tag "v$version"
 arch="$(lipo -archs "$app/Contents/MacOS/MarkWrite")"
 case "$arch" in
+  "arm64 x86_64"|"x86_64 arm64") arch=universal ;;
   arm64|x86_64) ;;
   *) echo "不支持的构建架构 $arch" >&2; exit 1 ;;
 esac
+if [ "${MW_UNIVERSAL:-0}" = "1" ]; then
+  lipo "$app/Contents/MacOS/MarkWrite" -verify_arch arm64 x86_64
+fi
 codesign --verify --deep --strict "$app"
 for asset in katex.inlined.css katex.min.js mermaid.min.js; do
   test -s "$app/Contents/Resources/mw-assets/$asset"

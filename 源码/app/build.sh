@@ -30,9 +30,13 @@ echo "▸ 源目录 : $(pwd)"
 echo "▸ 资源   : Vendor=${VENDOR_DIR:-<无>}  Packaging=${PACKAGING_DIR}"
 
 echo "▸ [1/5] 编译（release）…"
-swift build -c release -Xswiftc -warnings-as-errors
+BUILD_ARGS=(-c release)
+if [ "${MW_UNIVERSAL:-0}" = "1" ]; then
+  BUILD_ARGS+=(--arch arm64 --arch x86_64)
+fi
+swift build "${BUILD_ARGS[@]}" -Xswiftc -warnings-as-errors
 
-BIN_PATH="$(swift build -c release --show-bin-path)/$EXECUTABLE"
+BIN_PATH="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/$EXECUTABLE"
 if [ ! -x "$BIN_PATH" ]; then
   echo "✗ 未找到编译产物：$BIN_PATH"
   exit 1
