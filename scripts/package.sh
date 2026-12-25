@@ -1,0 +1,40 @@
+#!/bin/bash
+# Package only the exact bundle that passed the regression suite.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=源码/app/dist/墨写.app
+plist="$app/Contents/Info.plist"
+cmp 源码/app/Packaging/Info.plist "$plist"
+version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
+python3 scripts/version.py --tag "v$version"
+arch="$(lipo -archs "$app/Contents/MacOS/MarkWrite")"
+case "$arch" in
+  arm64|x86_64) ;;
+  *) echo "不支持的构建架构 $arch" >&2; exit 1 ;;
+esac
+codesign --verify --deep --strict "$app"
+for asset in katex.inlined.css katex.min.js mermaid.min.js; do
+  test -s "$app/Contents/Resources/mw-assets/$asset"
+done
+
+out="$PWD/dist/v$version"
+mkdir -p "$out"
+staging="$(mktemp -d "$PWD/dist/.package.XXXXXXXX")"
+trap 'rm -r "$staging"' EXIT
+name="MarkWrite-v$version-$arch"
+mkdir "$staging/image"
+ditto "$app" "$staging/image/墨写.app"
+ln -s /Applications "$staging/image/Applications"
+ditto -c -k --keepParent "$app" "$staging/$name.zip"
+unzip -tq "$staging/$name.zip"
+ditto -x -k "$staging/$name.zip" "$staging/check"
+codesign --verify --deep --strict "$staging/check/墨写.app"
+hdiutil create -quiet -volname "墨写 $version" -srcfolder "$staging/image" -fs HFS+ -format UDZO "$staging/$name.dmg"
+hdiutil verify -quiet "$staging/$name.dmg"
+(
+  cd "$staging"
+  shasum -a 256 "$name.dmg" "$name.zip" > SHA256SUMS.txt
+  shasum -a 256 -c SHA256SUMS.txt
+  mv "$name.dmg" "$name.zip" SHA256SUMS.txt "$out/"
+)
+echo "已验证安装包 $out"

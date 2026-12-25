@@ -30,7 +30,7 @@ echo "▸ 源目录 : $(pwd)"
 echo "▸ 资源   : Vendor=${VENDOR_DIR:-<无>}  Packaging=${PACKAGING_DIR}"
 
 echo "▸ [1/5] 编译（release）…"
-swift build -c release
+swift build -c release -Xswiftc -warnings-as-errors
 
 BIN_PATH="$(swift build -c release --show-bin-path)/$EXECUTABLE"
 if [ ! -x "$BIN_PATH" ]; then
@@ -39,6 +39,12 @@ if [ ! -x "$BIN_PATH" ]; then
 fi
 
 echo "▸ [2/5] 组装应用包…"
+mkdir -p "$DIST_DIR"
+# 在临时目录组装，避免打包旧版遗留的文件。
+STAGE="$(mktemp -d "$DIST_DIR/.build.XXXXXXXX")"
+trap 'rm -r "$STAGE"' EXIT
+FINAL_BUNDLE="$APP_BUNDLE"
+APP_BUNDLE="$STAGE/$APP_NAME.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$EXECUTABLE"
 cp "$PACKAGING_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
@@ -67,4 +73,9 @@ codesign --force --sign - "$APP_BUNDLE"
 codesign --verify --strict "$APP_BUNDLE"
 
 echo ""
-echo "✅ 构建完成：$(pwd)/$APP_BUNDLE"
+if [ -e "$FINAL_BUNDLE" ]; then mv "$FINAL_BUNDLE" "$STAGE/previous.app"; fi
+if ! mv "$APP_BUNDLE" "$FINAL_BUNDLE"; then
+  if [ -d "$STAGE/previous.app" ]; then mv "$STAGE/previous.app" "$FINAL_BUNDLE"; fi
+  exit 1
+fi
+echo "✅ 构建完成：$(pwd)/$FINAL_BUNDLE"
