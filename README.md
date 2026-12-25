@@ -1,12 +1,19 @@
 # 墨写 MarkWrite
 
+**中文** | [English](README_EN.md)
+
 [![macOS CI](https://github.com/wangLinWuYing/MarkWrite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wangLinWuYing/MarkWrite/actions/workflows/ci.yml)
+![macOS 13.0+](https://img.shields.io/badge/macOS-13.0+-000000?logo=apple&logoColor=white)
+![Swift 5.9+](https://img.shields.io/badge/Swift-5.9+-F05138?logo=swift&logoColor=white)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-2ea44f)
+![MIT License](https://img.shields.io/badge/License-MIT-blue)
+[![Latest Release](https://img.shields.io/github/v/release/wangLinWuYing/MarkWrite?label=Release)](https://github.com/wangLinWuYing/MarkWrite/releases/latest)
 
 **一款为中文长篇写作设计的 macOS 原生 Markdown 编辑器。**
 
 把一本书放在一个文件夹里，每章写成一份 Markdown。墨写可以跨章节搜索人名、并排预览排版，定稿后再把选中的章节合成一本 EPUB。稿件始终是本地文件，用访达就能整理和备份。
 
-[从源码构建](#从源码构建) · [试写一本书](#试写一本书) · [自动构建与发布](docs/构建与发布.md) · [4.3.1 版本说明](版本说明.md)
+[安装与构建](#安装与构建) · [试写一本书](#试写一本书) · [自动构建与发布](docs/构建与发布.md) · [4.3.2 版本说明](版本说明.md)
 
 ![墨写打开《潮汐邮局》工作区，左侧按卷列出章节，中间编辑 Markdown，右侧实时显示引文和潮汐表](docs/images/workspace.png)
 
@@ -17,9 +24,24 @@
 - **看排版**　编辑区和预览区同步滚动。支持表格、脚注、任务列表、代码块、KaTeX 公式和 Mermaid 图表。保存文稿后可直接粘贴图片。
 - **交稿**　单篇可导出 Word、A4 PDF 或 HTML，也可以复制为 HTML。整书导出 EPUB 时，可在清单中勾选正文、排除笔记，检查异常文件。
 
-## 从源码构建
+## 安装与构建
 
-需要 macOS 13 或更高版本，以及包含 macOS SDK 和 Swift 5.9 或更高版本的 Xcode 或 Command Line Tools。项目使用 Swift Package Manager，构建脚本会把图标和离线渲染资源一起打包。
+### 通过 Homebrew 安装（推荐）
+
+```bash
+brew install --cask wangLinWuYing/tap/markwrite
+```
+
+### 下载预编译安装包
+
+前往 [GitHub Releases](https://github.com/wangLinWuYing/MarkWrite/releases) 下载 `MarkWrite-v*-universal.dmg` 或 `.zip`（支持 Apple Silicon 与 Intel，需 macOS 13 及以上），拖入「应用程序」文件夹。
+
+> 应用使用临时签名，未经过 Apple 公证。首次打开若提示未识别开发者，可执行：
+> `xattr -dr com.apple.quarantine /Applications/墨写.app`
+
+### 从源码构建
+
+需要 macOS 13 或更高版本，以及包含 macOS SDK 和 Swift 5.9 或更高版本的 Xcode 或 Command Line Tools。项目使用 Swift Package Manager（零 Swift 第三方依赖），构建脚本会把图标和离线渲染资源一起打包。
 
 ```bash
 git clone https://github.com/wangLinWuYing/MarkWrite.git
@@ -28,7 +50,7 @@ cd MarkWrite
 open "./源码/app/dist/墨写.app"
 ```
 
-如需安装，把生成的 `墨写.app` 拖到「应用程序」文件夹。脚本使用本机临时签名（ad hoc），未经过 Apple 公证。
+如需安装，把生成的 `墨写.app` 拖到「应用程序」文件夹。
 
 也可以执行 `make test` 运行完整回归，或用 `make package` 测试并生成 DMG、ZIP 和 SHA-256 校验文件。详见[构建与发布指南](docs/构建与发布.md)。
 
@@ -90,3 +112,7 @@ MW="./源码/app/dist/墨写.app/Contents/MacOS/MarkWrite"
 | [regression.py](源码/app/Tests/regression.py) | 端到端回归测试 |
 
 预览使用随应用打包的 [KaTeX](源码/app/Vendor/mw-assets/licenses/LICENSE.katex) 和 [Mermaid](源码/app/Vendor/mw-assets/licenses/LICENSE.mermaid)。两者的许可证随源码保留。
+
+## 许可证
+
+[MIT License](LICENSE)

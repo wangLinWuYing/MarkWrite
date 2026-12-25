@@ -80,6 +80,59 @@ jobs:
             echo "标签指向已更改，停止发布。" >&2
             exit 1
           fi
-          gh release create "$tag" --verify-tag --title "墨写 $tag" --generate-notes \
-            --notes "适用于 Apple Silicon 和 Intel Mac，需 macOS 13 或更高版本。DMG 和 ZIP 包含相同的应用。应用使用临时签名，未经 Apple 公证。" \
-            "MarkWrite-$tag-universal.dmg" "MarkWrite-$tag-universal.zip" SHA256SUMS.txt
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "MarkWrite-$tag-universal.dmg" "MarkWrite-$tag-universal.zip" SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" --verify-tag --title "墨写 $tag" --generate-notes \
+              --notes "适用于 Apple Silicon 和 Intel Mac，需 macOS 13 或更高版本。DMG 和 ZIP 包含相同的应用。应用使用临时签名，未经 Apple 公证。" \
+              "MarkWrite-$tag-universal.dmg" "MarkWrite-$tag-universal.zip" SHA256SUMS.txt
+          fi
+
+      - name: Update Homebrew Tap Cask
+        env:
+          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TAP_GITHUB_TOKEN:-}" ]]; then
+            echo "TAP_GITHUB_TOKEN is not set; skipping Homebrew Tap update."
+            exit 0
+          fi
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          dmg="packages/$tag/MarkWrite-$tag-universal.dmg"
+          dmg_sha="$(sha256sum "$dmg" | awk '{print $1}')"
+
+          git clone "https://x-access-token:${TAP_GITHUB_TOKEN}@github.com/wangLinWuYing/homebrew-tap.git" tap-repo
+          mkdir -p tap-repo/Casks
+          cat <<EOF > tap-repo/Casks/markwrite.rb
+          cask "markwrite" do
+            version "${version}"
+            sha256 "${dmg_sha}"
+
+            url "https://github.com/wangLinWuYing/MarkWrite/releases/download/v#{version}/MarkWrite-v#{version}-universal.dmg"
+            name "墨写"
+            name "MarkWrite"
+            desc "Native macOS Markdown editor for Chinese long-form writing and EPUB book export"
+            homepage "https://github.com/wangLinWuYing/MarkWrite"
+
+            depends_on macos: ">= :ventura"
+
+            app "墨写.app"
+
+            zap trash: [
+              "~/Library/Application Support/墨写",
+              "~/Library/Preferences/com.alin.markwrite.plist",
+            ]
+          end
+          EOF
+
+          cd tap-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/markwrite.rb
+          if git diff --cached --quiet; then
+            echo "No changes to Casks/markwrite.rb"
+            exit 0
+          fi
+          git commit -m "cask: update markwrite to ${version}"
+          git push origin main

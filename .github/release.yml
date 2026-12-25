@@ -1,0 +1,17 @@
+changelog:
+  categories:
+    - title: ✨ 新特性 · Features
+      labels:
+        - enhancement
+        - feature
+    - title: 🐛 修复 · Bug Fixes
+      labels:
+        - bug
+        - fix
+    - title: 🛠 工程与文档 · Engineering & Docs
+      labels:
+        - documentation
+        - chore
+    - title: 📦 其他更新 · Other Changes
+      labels:
+        - "*"
