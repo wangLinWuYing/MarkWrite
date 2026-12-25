@@ -64,11 +64,17 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "无效版本标签，停止发布。" >&2
+            exit 1
+          fi
           cd "packages/$tag"
           sha256sum -c SHA256SUMS.txt
           tag_commit="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
-          [[ "$tag_commit" == "$GITHUB_SHA" ]]
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "标签指向已更改，停止发布。" >&2
+            exit 1
+          fi
           gh release create "$tag" --verify-tag --title "墨写 $tag" --generate-notes \
             --notes "适用于 Apple Silicon，需 macOS 13 或更高版本。DMG 和 ZIP 包含相同的应用。应用使用临时签名，未经 Apple 公证。" \
             "MarkWrite-$tag-arm64.dmg" "MarkWrite-$tag-arm64.zip" SHA256SUMS.txt
