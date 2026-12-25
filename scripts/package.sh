@@ -13,8 +13,9 @@ case "$arch" in
   arm64|x86_64) ;;
   *) echo "不支持的构建架构 $arch" >&2; exit 1 ;;
 esac
-if [ "${MW_UNIVERSAL:-0}" = "1" ]; then
-  lipo "$app/Contents/MacOS/MarkWrite" -verify_arch arm64 x86_64
+if [ "${MW_UNIVERSAL:-0}" = "1" ] && [ "$arch" != universal ]; then
+  echo "通用包应包含 arm64 和 x86_64，实际为 $arch" >&2
+  exit 1
 fi
 codesign --verify --deep --strict "$app"
 for asset in katex.inlined.css katex.min.js mermaid.min.js; do
