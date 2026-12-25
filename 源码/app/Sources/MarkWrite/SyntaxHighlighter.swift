@@ -61,7 +61,7 @@ enum SyntaxHighlighter {
     ]
 
     static func fenceLanguage(_ markerLine: String) -> String? {
-        let t = markerLine.trimmingCharacters(in: .whitespaces)
+        let t = markerLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = t.first, first == "`" || first == "~" else { return nil }
         // 反引号/波浪号的个数不一定是 3：写代码块里套代码块时常用 ```` 四个（甚至更多）。
         // 以前固定 dropFirst(3)，` ````swift ` 取到的语言串是 "`swift"，查表必然落空，
@@ -69,7 +69,7 @@ enum SyntaxHighlighter {
         var run = 0
         for ch in t { if ch == first { run += 1 } else { break } }
         guard run >= 3 else { return nil }
-        let raw = String(t.dropFirst(run)).trimmingCharacters(in: .whitespaces).lowercased()
+        let raw = String(t.dropFirst(run)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !raw.isEmpty else { return nil }
         let lang = raw.split(separator: " ").first.map(String.init) ?? raw
         return aliases[lang] ?? lang
@@ -174,13 +174,25 @@ enum SyntaxHighlighter {
         // 行数优化在这种「一行到底」的文件上完全失效，这里直接放弃着色换取可输入性。
         guard ns.length <= 8192 else { return out }
 
-        // HTML：标签 / 属性字符串
+        // HTML：标签 / 属性字符串（字符串优先于外层标签色，避免 merge 把属性值整段吞掉）
         if lang == "html" {
-            for m in (htmlTagRegex?.matches(in: line, options: [], range: NSRange(location: 0, length: ns.length)) ?? []) {
-                out.append(Token(range: m.range, color: colors.tag))
+            let fullRange = NSRange(location: 0, length: ns.length)
+            let stringRanges = (htmlStringRegex?.matches(in: line, options: [], range: fullRange) ?? []).map(\.range)
+            for sr in stringRanges {
+                out.append(Token(range: sr, color: colors.string))
             }
-            for m in (htmlStringRegex?.matches(in: line, options: [], range: NSRange(location: 0, length: ns.length)) ?? []) {
-                out.append(Token(range: m.range, color: colors.string))
+            for m in (htmlTagRegex?.matches(in: line, options: [], range: fullRange) ?? []) {
+                var pos = m.range.location
+                let end = m.range.location + m.range.length
+                for sr in stringRanges where sr.location < end && sr.location + sr.length > pos {
+                    if sr.location > pos {
+                        out.append(Token(range: NSRange(location: pos, length: sr.location - pos), color: colors.tag))
+                    }
+                    pos = max(pos, sr.location + sr.length)
+                }
+                if pos < end {
+                    out.append(Token(range: NSRange(location: pos, length: end - pos), color: colors.tag))
+                }
             }
             return merge(out)
         }

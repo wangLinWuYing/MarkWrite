@@ -108,18 +108,26 @@ enum MarkdownRenderer {
         let lines = extractDefinitions(rawLines, into: ctx)
         var output = renderBlocks(lines, ctx: ctx, annotate: true)
 
-        // 脚注区（文末）
-        let footnotes = ctx.referencedFootnotes()
-        if !footnotes.isEmpty {
-            var section = "<section class=\"footnotes\">\n<hr/>\n<ol>\n"
-            for note in footnotes {
+        // 脚注区（文末；动态遍历以支持脚注内引用另一条脚注）
+        if !ctx.referencedFootnotes().isEmpty {
+            var renderedBodies: [(number: Int, id: String, body: String)] = []
+            var idx = 0
+            while true {
+                let current = ctx.referencedFootnotes()
+                guard idx < current.count else { break }
+                let note = current[idx]
                 let body = inline(note.text.replacingOccurrences(of: "\n", with: " "), ctx: ctx)
-                section += "<li id=\"fn-\(note.number)\" value=\"\(note.number)\">\(body)"
+                renderedBodies.append((note.number, note.id, body))
+                idx += 1
+            }
+            var section = "<section class=\"footnotes\">\n<hr/>\n<ol>\n"
+            for item in renderedBodies {
+                section += "<li id=\"fn-\(item.number)\" value=\"\(item.number)\">\(item.body)"
                 // 同一脚注被引用多次时，文末要给每一个引用点各留一个回链：
                 // 以前永远只链回 #fnref-N（第一次），第 2、3 处脚注点了回不到原位。
-                let count = max(1, ctx.referenceCount(note.id))
+                let count = max(1, ctx.referenceCount(item.id))
                 for occurrence in 1...count {
-                    let refID = occurrence > 1 ? "fnref-\(note.number)-\(occurrence)" : "fnref-\(note.number)"
+                    let refID = occurrence > 1 ? "fnref-\(item.number)-\(occurrence)" : "fnref-\(item.number)"
                     let label = count > 1 ? "↩\(occurrence)" : "↩"
                     section += " <a href=\"#\(refID)\" class=\"footnote-back\">\(label)</a>"
                 }
@@ -282,25 +290,25 @@ enum MarkdownRenderer {
                 continue
             }
 
-            // 数学块 $$…$$
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("$$") {
-                let (html, next) = renderMathBlock(lines, from: i, annotate: annotate)
+            // 数学块 $$…$$（若单行闭合后紧跟同行正文，回落到段落/行内渲染以免吞掉后文）
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("$$"),
+               let (html, next) = renderMathBlock(lines, from: i, annotate: annotate) {
                 output.append(html)
                 i = next
                 continue
             }
 
             // 裸 LaTeX 环境 \begin{env}…\end{env}（无 $$ 包裹）
-            if let env = parseLatexEnvStart(line) {
-                let (html, next) = renderLatexEnvBlock(lines, from: i, env: env, annotate: annotate)
+            if let env = parseLatexEnvStart(line),
+               let (html, next) = renderLatexEnvBlock(lines, from: i, env: env, annotate: annotate) {
                 output.append(html)
                 i = next
                 continue
             }
 
             // \[ … \] 显示数学
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("\\[") {
-                let (html, next) = renderDisplayBracketBlock(lines, from: i, annotate: annotate)
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("\\["),
+               let (html, next) = renderDisplayBracketBlock(lines, from: i, annotate: annotate) {
                 output.append(html)
                 i = next
                 continue
@@ -427,13 +435,16 @@ enum MarkdownRenderer {
     }
 
     /// 块级数学（$$ 单行或跨行）
-    private static func renderMathBlock(_ lines: [SrcLine], from start: Int, annotate: Bool) -> (String, Int) {
+    private static func renderMathBlock(_ lines: [SrcLine], from start: Int, annotate: Bool) -> (String, Int)? {
         let t = lines[start].text.trimmingCharacters(in: .whitespaces)
         let afterOpen = String(t.dropFirst(2))
         var inner: [String] = []
         var i: Int
         var closed = false
         if let r = afterOpen.range(of: "$$") {
+            let trailing = String(afterOpen[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+            // 单行 `$$E=mc^2$$ 是质能方程` 尾部还有正文：交回段落/行内渲染，绝不丢弃后文
+            if !trailing.isEmpty { return nil }
             inner.append(String(afterOpen[..<r.lowerBound]))
             i = start + 1
             closed = true
@@ -442,7 +453,8 @@ enum MarkdownRenderer {
             i = start + 1
             while i < lines.count {
                 let l = lines[i].text
-                if let r = l.range(of: "$$") {
+                if let r = l.range(of: "$$"),
+                   String(l[r.upperBound...]).trimmingCharacters(in: .whitespaces).isEmpty {
                     let before = String(l[..<r.lowerBound])
                     if !before.isEmpty { inner.append(before) }
                     i += 1
@@ -482,32 +494,37 @@ enum MarkdownRenderer {
     }
 
     /// 裸环境块：\begin{env} … \end{env}（跨行或单行）
-    private static func renderLatexEnvBlock(_ lines: [SrcLine], from start: Int, env: String, annotate: Bool) -> (String, Int) {
+    private static func renderLatexEnvBlock(_ lines: [SrcLine], from start: Int, env: String, annotate: Bool) -> (String, Int)? {
         let endMarker = "\\end{\(env)}"
         let beginMarker = "\\begin{\(env)}"
+        // align / cases / matrix / array 等环境在 KaTeX 里必须保留 \begin{env}...\end{env} 才能正确解析对齐与括号；
+        // equation / equation* 保持内部纯表达式即可在 display 模式下渲染。
+        let keepWrapper = (env != "equation" && env != "equation*")
         var closedEnv = false
         var inner: [String] = []
         var i = start
         let t0 = lines[start].text
         if let br = t0.range(of: beginMarker), let er = t0.range(of: endMarker), er.lowerBound > br.upperBound {
-            // 单行：\begin{env} … \end{env}
-            let mid = String(t0[br.upperBound..<er.lowerBound])
-            if !mid.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(mid) }
+            let trailing = String(t0[er.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !trailing.isEmpty { return nil }
+            let slice = keepWrapper ? String(t0[br.lowerBound..<er.upperBound]) : String(t0[br.upperBound..<er.lowerBound])
+            if !slice.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(slice) }
             i = start + 1
             closedEnv = true
         } else {
             if let br = t0.range(of: beginMarker) {
-                let after = String(t0[br.upperBound...])
-                if !after.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(after) }
+                let first = keepWrapper ? String(t0[br.lowerBound...]) : String(t0[br.upperBound...])
+                if !first.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(first) }
             } else {
                 inner.append(t0)
             }
             i = start + 1
             while i < lines.count {
                 let l = lines[i].text
-                if let er = l.range(of: endMarker) {
-                    let before = String(l[..<er.lowerBound])
-                    if !before.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(before) }
+                if let er = l.range(of: endMarker),
+                   String(l[er.upperBound...]).trimmingCharacters(in: .whitespaces).isEmpty {
+                    let last = keepWrapper ? String(l[..<er.upperBound]) : String(l[..<er.lowerBound])
+                    if !last.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(last) }
                     i += 1
                     closedEnv = true
                     break
@@ -532,13 +549,15 @@ enum MarkdownRenderer {
     }
 
     /// \[ … \] 显示数学块（单行或跨行）
-    private static func renderDisplayBracketBlock(_ lines: [SrcLine], from start: Int, annotate: Bool) -> (String, Int) {
+    private static func renderDisplayBracketBlock(_ lines: [SrcLine], from start: Int, annotate: Bool) -> (String, Int)? {
         let t0 = lines[start].text.trimmingCharacters(in: .whitespaces)
         let afterOpen = String(t0.dropFirst(2))
         var inner: [String] = []
         var i: Int
         var closedBracket = false
         if let r = afterOpen.range(of: "\\]") {
+            let trailing = String(afterOpen[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !trailing.isEmpty { return nil }
             let mid = String(afterOpen[..<r.lowerBound])
             if !mid.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(mid) }
             i = start + 1
@@ -548,7 +567,8 @@ enum MarkdownRenderer {
             i = start + 1
             while i < lines.count {
                 let l = lines[i].text
-                if let r = l.range(of: "\\]") {
+                if let r = l.range(of: "\\]"),
+                   String(l[r.upperBound...]).trimmingCharacters(in: .whitespaces).isEmpty {
                     let before = String(l[..<r.lowerBound])
                     if !before.trimmingCharacters(in: .whitespaces).isEmpty { inner.append(before) }
                     i += 1
@@ -668,7 +688,8 @@ enum MarkdownRenderer {
             return (indent, false, 0, after.trimmingCharacters(in: .whitespaces))
         }
 
-        let digits = rest.prefix(while: { $0.isNumber })
+        // CommonMark 有序列表编号只认 ASCII 数字 0–9；中文「一.」「十)」不该被吞成 <ol>
+        let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
         if digits.count >= 1 && digits.count <= 9 {
             let afterDigits = rest.dropFirst(digits.count)
             if let punc = afterDigits.first, punc == "." || punc == ")" {
@@ -705,8 +726,17 @@ enum MarkdownRenderer {
         var i = start
         // 当前项的内容缩进基准（标记之后第一个正文列的缩进）
         var contentIndent = 0
+        // 追踪列表项内的围栏代码块：围栏里的空行、# 注释、- 标记都属于代码，不能提前断开列表
+        var activeFence: Fence?
         while i < lines.count {
             let line = lines[i].text
+            if let fence = activeFence, !entries.isEmpty {
+                let stripped = indentWidth(line) >= contentIndent ? stripIndent(line, contentIndent) : line
+                entries[entries.count - 1].text += "\n" + stripped
+                if isFenceEnd(stripped, fence: fence) { activeFence = nil }
+                i += 1
+                continue
+            }
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.isEmpty {
                 var j = i + 1
@@ -718,16 +748,13 @@ enum MarkdownRenderer {
                     if item.indent <= (entries.last?.indent ?? 0) { i = j; continue }
                 }
                 // 空行后是这一项自己的缩进内容（代码块 / 第二段）→ 收进当前项
-                if !entries.isEmpty, indentWidth(next) >= contentIndent, !isBlockStart(next, lines: lines, at: j) {
-                    entries[entries.count - 1].text += "\n\n"
-                    i = j
-                    continue
-                }
-                if !entries.isEmpty, indentWidth(next) >= contentIndent, parseFenceStart(next) != nil {
-                    // 列表项里的围栏代码块（常写成缩进 2–4 格）
-                    entries[entries.count - 1].text += "\n\n"
-                    i = j
-                    continue
+                if !entries.isEmpty, indentWidth(next) >= contentIndent {
+                    let strippedNext = stripIndent(next, contentIndent)
+                    if parseFenceStart(strippedNext) != nil || !isBlockStart(next, lines: lines, at: j) {
+                        entries[entries.count - 1].text += "\n\n"
+                        i = j
+                        continue
+                    }
                 }
                 i = j
                 break
@@ -736,6 +763,7 @@ enum MarkdownRenderer {
                 entries.append(ListEntry(indent: item.indent, ordered: item.ordered,
                                          number: item.number, line: lines[i].number, text: item.text))
                 contentIndent = item.indent + 2
+                activeFence = parseFenceStart(item.text)
                 i += 1
                 continue
             }
@@ -749,6 +777,7 @@ enum MarkdownRenderer {
             if indentWidth(line) >= contentIndent {
                 let stripped = stripIndent(line, contentIndent)
                 entries[entries.count - 1].text += "\n" + stripped
+                if let f = parseFenceStart(stripped) { activeFence = f }
                 i += 1
                 continue
             }
@@ -847,14 +876,14 @@ enum MarkdownRenderer {
         // 项内可能有多个段落 / 围栏代码块（收集时用空行拼进来的）：交给块级渲染，
         // 纯一行时才走进行内渲染快路径。
         let body: String
+        var checkboxInsideBody = false
         if text.contains("\n") {
             let subLines: [SrcLine] = text.components(separatedBy: "\n").map { ($0, 0) }
             let rendered = renderBlocks(subLines, ctx: ctx, annotate: false).joined(separator: "\n")
-            // 首段紧贴任务框，去掉外面那层 <p>
-            if checkbox.isEmpty {
-                body = rendered
-            } else if rendered.hasPrefix("<p>") {
-                body = String(rendered.dropFirst(3))
+            // 任务框插到首段 <p> 内部，保持 <p>…</p> 成对闭合（避免 EPUB XHTML 出现孤立 </p>）
+            if !checkbox.isEmpty, rendered.hasPrefix("<p>") {
+                body = "<p>" + checkbox + String(rendered.dropFirst(3))
+                checkboxInsideBody = true
             } else {
                 body = rendered
             }
@@ -864,7 +893,7 @@ enum MarkdownRenderer {
         // 每个列表项都标源码行：一整块列表只有一个锚点时，预览里点第 5 项会跳回第 1 项
         let lineAttr = annotate ? " data-src-line=\"\(node.entry.line)\"" : ""
         var html = checkbox.isEmpty ? "<li\(lineAttr)>" : "<li class=\"task\"\(lineAttr)>"
-        html += checkbox + body
+        html += (checkboxInsideBody ? "" : checkbox) + body
         if !node.children.isEmpty {
             html += "\n" + renderNodes(node.children, ctx: ctx, rootAttr: "", isRoot: false, annotate: annotate) + "\n"
         }
@@ -924,7 +953,9 @@ enum MarkdownRenderer {
                     }
                 }
                 if close >= 0 {
-                    current += String(chars[i..<(close + run)])
+                    // GFM 表格规范：表格单元格的代码段内，转义竖线 `\|` 还原为字面 `|`，其余反斜杠原样保留。
+                    let span = String(chars[i..<(close + run)]).replacingOccurrences(of: "\\|", with: "|")
+                    current += span
                     i = close + run
                 } else {
                     current += String(chars[i..<(i + run)])
@@ -1075,19 +1106,42 @@ enum MarkdownRenderer {
     }
 
     static func inline(_ text: String, ctx: RenderContext?) -> String {
-        var store: [String] = []
-        func stash(_ value: String) -> String {
-            store.append(value)
-            return "\u{E001}\(store.count - 1)\u{E002}"
+        // 选取输入中绝不出现的私有区定界符，防止用户输入伪造占位符注入已暂存的 HTML
+        var tokOpen = "\u{E001}"
+        while text.contains(tokOpen) { tokOpen += "\u{E001}" }
+        var tokClose = "\u{E002}"
+        while text.contains(tokClose) { tokClose += "\u{E002}" }
+        let tokPattern = NSRegularExpression.escapedPattern(for: tokOpen) + "(\\d+)" + NSRegularExpression.escapedPattern(for: tokClose)
+
+        var store: [(html: String, raw: String)] = []
+        func stash(_ html: String, raw: String) -> String {
+            store.append((html, raw))
+            return "\(tokOpen)\(store.count - 1)\(tokClose)"
         }
         func unstash(_ s: String) -> String {
             // 支持嵌套 stash（例如链接文字内含行内代码）：循环展开直到稳定
             var current = s
             var rounds = 0
             while rounds < 12 {
-                let next = replace(current, pattern: "\u{E001}(\\d+)\u{E002}") { m, ns in
+                let next = replace(current, pattern: tokPattern) { m, ns in
                     let idx = Int(group(m, 1, ns)) ?? 0
-                    return idx < store.count ? store[idx] : ""
+                    return idx < store.count ? store[idx].html : ""
+                }
+                if next == current { break }
+                current = next
+                rounds += 1
+            }
+            return current
+        }
+        /// 用于 HTML 属性值（href / src / alt / title）：还原为纯文本原文再转义，
+        /// 绝不把暂存的 HTML 标签（如 <img> / <code> / <span class="mw-math">）展开进双引号属性里。
+        func expandRaw(_ s: String) -> String {
+            var current = s
+            var rounds = 0
+            while rounds < 12 {
+                let next = replace(current, pattern: tokPattern) { m, ns in
+                    let idx = Int(group(m, 1, ns)) ?? 0
+                    return idx < store.count ? store[idx].raw : ""
                 }
                 if next == current { break }
                 current = next
@@ -1096,60 +1150,132 @@ enum MarkdownRenderer {
             return current
         }
 
-        var t = text
-
-        // 1) 反斜杠转义（先于一切，保证被转义的符号不参与后续解析）
-        t = replace(t, pattern: "\\\\([\\\\`*_{}\\[\\]()#+\\-.!~>|\"'$^])") { m, ns in
-            stash(escapeHTML(group(m, 1, ns)))
-        }
-
-        // 2) 行内代码（原文提取，内部 HTML 转义）
-        // 反引号个数要成对：`` `code` `` 这种「代码里带反引号」必须用双反引号包，
-        // 以前固定单反引号匹配，双反引号会被拆成「空代码 + 明文 + 空代码」。
-        t = replace(t, pattern: "(?<!`)(`+)(?!`)([\\s\\S]+?)(?<!`)\\1(?!`)") { m, ns in
-            var code = group(m, 2, ns)
-            // CommonMark：两端各有一个空格且不止空格时，各去掉一个（用来包住首尾反引号）
-            if code.count >= 2, code.hasPrefix(" "), code.hasSuffix(" "),
-               !code.trimmingCharacters(in: .whitespaces).isEmpty {
-                code = String(code.dropFirst().dropLast())
+        // 1–3) 单趟左到右扫描：反斜杠转义、行内代码、行内/展示数学。
+        // 必须在同一趟处理：行内代码和 LaTeX 数学内部的反斜杠（如 `\d+\.\d+`、`\{1,2\}`、`\\`）
+        // 必须原样保留，而外层的 `\` `、\$、\* 仍按 Markdown 转义生效。
+        let escapable: Set<Character> = Set("\\`*_{}[]()#+-.!~>|\"'$^")
+        var t = ""
+        t.reserveCapacity(text.count)
+        let chars = Array(text)
+        let count = chars.count
+        var pos = 0
+        while pos < count {
+            let ch = chars[pos]
+            // 1) 反斜杠转义（仅作用于代码与数学外部）
+            if ch == "\\", pos + 1 < count, escapable.contains(chars[pos + 1]) {
+                let lit = String(chars[pos + 1])
+                t += stash(escapeHTML(lit), raw: lit)
+                pos += 2
+                continue
             }
-            return stash("<code>\(escapeHTML(code))</code>")
-        }
-
-        // 3) 数学：$$…$$（展示式）优先，然后 $…$（行内式；首尾不带空白，避免误伤货币）
-        t = replace(t, pattern: "(?<!\\$)\\$\\$([\\s\\S]+?)\\$\\$(?!\\$)") { m, ns in
-            stash(inlineMathNode(tex: group(m, 1, ns), display: true))
-        }
-        // 收尾的 $ 后面不能紧跟数字：否则「$5-$10」「$100-$200」会被当成公式，
-        // 价格区间会整段变成斜体数学。真正的行内公式后面通常不是数字。
-        t = replace(t, pattern: "(?<!\\$)\\$(?!\\s)([^$\\n]*?[^\\s$])\\$(?!\\$)(?!\\d)") { m, ns in
-            stash(inlineMathNode(tex: group(m, 1, ns), display: false))
+            // 2) 行内代码（成对反引号，内部反斜杠原样保留）
+            if ch == "`" {
+                var ticks = 0
+                while pos + ticks < count, chars[pos + ticks] == "`" { ticks += 1 }
+                var scan = pos + ticks
+                var closeStart = -1
+                while scan < count {
+                    if chars[scan] == "`" {
+                        var run = 0
+                        while scan + run < count, chars[scan + run] == "`" { run += 1 }
+                        if run == ticks { closeStart = scan; break }
+                        scan += run
+                    } else {
+                        scan += 1
+                    }
+                }
+                if closeStart > pos + ticks {
+                    var code = String(chars[(pos + ticks)..<closeStart])
+                    let raw = String(chars[pos..<(closeStart + ticks)])
+                    if code.count >= 2, code.hasPrefix(" "), code.hasSuffix(" "),
+                       !code.trimmingCharacters(in: .whitespaces).isEmpty {
+                        code = String(code.dropFirst().dropLast())
+                    }
+                    t += stash("<code>\(escapeHTML(code))</code>", raw: raw)
+                    pos = closeStart + ticks
+                    continue
+                } else {
+                    t += String(repeating: "`", count: ticks)
+                    pos += ticks
+                    continue
+                }
+            }
+            // 3a) 行内展示式数学 $$…$$
+            if ch == "$", pos + 1 < count, chars[pos + 1] == "$" {
+                var scan = pos + 2
+                var closeStart = -1
+                while scan + 1 < count {
+                    if chars[scan] == "$", chars[scan + 1] == "$",
+                       !(scan + 2 < count && chars[scan + 2] == "$") {
+                        closeStart = scan
+                        break
+                    }
+                    scan += 1
+                }
+                if closeStart > pos + 2 {
+                    let tex = String(chars[(pos + 2)..<closeStart])
+                    let raw = String(chars[pos..<(closeStart + 2)])
+                    t += stash(inlineMathNode(tex: tex, display: true), raw: raw)
+                    pos = closeStart + 2
+                    continue
+                }
+            }
+            // 3b) 行内数学 $…$（首尾不带空白、不跨行、收尾 $ 后不紧跟数字，跳过内部 \$）
+            if ch == "$",
+               !(pos + 1 < count && chars[pos + 1] == "$"),
+               pos + 1 < count, !chars[pos + 1].isWhitespace, chars[pos + 1] != "\n" {
+                var scan = pos + 1
+                var closeStart = -1
+                while scan < count, chars[scan] != "\n" {
+                    if chars[scan] == "\\", scan + 1 < count, chars[scan + 1] == "$" {
+                        scan += 2
+                        continue
+                    }
+                    if chars[scan] == "$" {
+                        let prevOK = scan > pos + 1 && !chars[scan - 1].isWhitespace
+                        let nextIsDollar = scan + 1 < count && chars[scan + 1] == "$"
+                        let nextIsDigit = scan + 1 < count && chars[scan + 1].isASCII && chars[scan + 1].isNumber
+                        if prevOK && !nextIsDollar && !nextIsDigit {
+                            closeStart = scan
+                            break
+                        }
+                    }
+                    scan += 1
+                }
+                if closeStart > pos + 1 {
+                    let tex = String(chars[(pos + 1)..<closeStart])
+                    let raw = String(chars[pos...closeStart])
+                    t += stash(inlineMathNode(tex: tex, display: false), raw: raw)
+                    pos = closeStart + 1
+                    continue
+                }
+            }
+            t.append(ch)
+            pos += 1
         }
 
         // 4) 图片（行内式，先于链接）
-        // URL 允许一层平衡括号：[维基](https://…/Foo_(bar)) 不能被第一个 ) 截断。
-        // 注意这个括号必须是**捕获组**：下面按 range(at: 2) 取 URL、at: 3 取标题。
-        // 以前写成非捕获组 (?:…)，于是 at: 2 变成了标题组，没有标题时它是 NSNotFound，
-        // substring(with:) 拿 NSNotFound 去切字符串直接抛异常 —— 一张不带 title 的图片就崩。
         let urlPat = "((?:[^()\\s]+|\\([^()\\s]*\\))+)"
         t = replace(t, pattern: "!\\[([^\\]]*)\\]\\(" + urlPat + "(?:\\s+\"([^\"]*)\")?\\)") { m, ns in
-            let alt = group(m, 1, ns)
-            let url = group(m, 2, ns)
+            let rawFull = expandRaw(ns.substring(with: m.range))
+            let alt = expandRaw(group(m, 1, ns))
+            let url = expandRaw(group(m, 2, ns))
             guard let safe = sanitizeURL(url) else { return "![" + alt + "](" + url + ")" }
             var tag = "<img src=\"\(escapeHTML(safe))\" alt=\"\(escapeHTML(alt))\""
-            let title = group(m, 3, ns)
+            let title = expandRaw(group(m, 3, ns))
             if !title.isEmpty {
                 tag += " title=\"\(escapeHTML(title))\""
             }
             tag += ">"
-            return stash(tag)
+            return stash(tag, raw: rawFull)
         }
 
         // 4.5) 图片（引用式 ![alt][ref]）
         if let ctx {
             t = replace(t, pattern: "!\\[([^\\]]*)\\]\\[([^\\]]*)\\]") { m, ns in
-                let alt = group(m, 1, ns)
-                let refLabel = group(m, 2, ns)
+                let rawFull = expandRaw(ns.substring(with: m.range))
+                let alt = expandRaw(group(m, 1, ns))
+                let refLabel = expandRaw(group(m, 2, ns))
                 let key = ctx.normalizeLabel(refLabel.isEmpty ? alt : refLabel)
                 guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
                     return ns.substring(with: m.range)
@@ -1157,62 +1283,66 @@ enum MarkdownRenderer {
                 var tag = "<img src=\"\(escapeHTML(safe))\" alt=\"\(escapeHTML(alt))\""
                 if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
                 tag += ">"
-                return stash(tag)
+                return stash(tag, raw: rawFull)
             }
         }
 
         // 5) 链接（行内式）
         t = replace(t, pattern: "\\[([^\\]]+)\\]\\(" + urlPat + "(?:\\s+\"([^\"]*)\")?\\)") { m, ns in
+            let rawFull = expandRaw(ns.substring(with: m.range))
             let label = group(m, 1, ns)
-            let url = group(m, 2, ns)
+            let url = expandRaw(group(m, 2, ns))
             guard let safe = sanitizeURL(url) else { return "[" + label + "](" + url + ")" }
             var tag = "<a href=\"\(escapeHTML(safe))\""
-            let title = group(m, 3, ns)
+            let title = expandRaw(group(m, 3, ns))
             if !title.isEmpty {
                 tag += " title=\"\(escapeHTML(title))\""
             }
             // 链接文字也要吃行内标记：以前整段 escapeHTML，`[**重点**](url)` 会把星号原样显示
             tag += ">\(inlineLabel(label))</a>"
-            return stash(tag)
+            return stash(tag, raw: rawFull)
         }
 
         // 5.5) 链接（引用式 [text][ref] 与 [text][]）
         if let ctx {
             t = replace(t, pattern: "(?<!!)\\[([^\\]]*)\\]\\[([^\\]]*)\\]") { m, ns in
+                let rawFull = expandRaw(ns.substring(with: m.range))
                 let label = group(m, 1, ns)
-                let refLabel = group(m, 2, ns)
-                let key = ctx.normalizeLabel(refLabel.isEmpty ? label : refLabel)
+                let refLabel = expandRaw(group(m, 2, ns))
+                let key = ctx.normalizeLabel(refLabel.isEmpty ? expandRaw(label) : refLabel)
                 guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
                     return ns.substring(with: m.range)
                 }
                 var tag = "<a href=\"\(escapeHTML(safe))\""
                 if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
                 tag += ">\(inlineLabel(label))</a>"
-                return stash(tag)
+                return stash(tag, raw: rawFull)
             }
             // 5.6) 链接（快捷式 [ref]，仅当定义了同名引用时）
             t = replace(t, pattern: "(?<!!)\\[([^\\]\\n]+)\\](?!\\(|\\[|:)") { m, ns in
+                let rawFull = expandRaw(ns.substring(with: m.range))
                 let label = group(m, 1, ns)
-                let key = ctx.normalizeLabel(label)
+                let key = ctx.normalizeLabel(expandRaw(label))
                 guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
                     return ns.substring(with: m.range)
                 }
                 var tag = "<a href=\"\(escapeHTML(safe))\""
                 if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
                 tag += ">\(inlineLabel(label))</a>"
-                return stash(tag)
+                return stash(tag, raw: rawFull)
             }
         }
 
         // 6) 脚注引用 [^id]
         if let ctx {
             t = replace(t, pattern: "\\[\\^([^\\]]+)\\]") { m, ns in
-                let id = group(m, 1, ns)
+                let rawFull = expandRaw(ns.substring(with: m.range))
+                let id = expandRaw(group(m, 1, ns))
                 guard let (num, occurrence) = ctx.resolveFootnote(id) else {
                     return ns.substring(with: m.range)
                 }
                 let refId = occurrence > 1 ? "fnref-\(num)-\(occurrence)" : "fnref-\(num)"
-                return stash("<sup class=\"footnote-ref\"><a href=\"#fn-\(num)\" id=\"\(refId)\">\(num)</a></sup>")
+                return stash("<sup class=\"footnote-ref\"><a href=\"#fn-\(num)\" id=\"\(refId)\">\(num)</a></sup>", raw: rawFull)
             }
         }
 
@@ -1223,9 +1353,9 @@ enum MarkdownRenderer {
         // 此时文本已经过 escapeHTML，URL 里的 & 变成了 &amp; —— 以前的字符类排除了 &，
         // 导致 <https://a.com/x?a=1&b=2> 整条不识别、原样显示成尖括号文本。
         t = replace(t, pattern: "&lt;((?:https?|mailto):[^\\s&]*(?:&amp;[^\\s&]*)*)&gt;") { m, ns in
-            let raw = group(m, 1, ns).replacingOccurrences(of: "&amp;", with: "&")
+            let raw = expandRaw(group(m, 1, ns)).replacingOccurrences(of: "&amp;", with: "&")
             guard let safe = sanitizeURL(raw) else { return ns.substring(with: m.range) }
-            return stash("<a href=\"\(escapeHTML(safe))\">\(escapeHTML(raw))</a>")
+            return stash("<a href=\"\(escapeHTML(safe))\">\(escapeHTML(raw))</a>", raw: "<\(raw)>")
         }
 
         // 9) 粗斜体 / 粗体
@@ -1316,9 +1446,16 @@ enum MarkdownRenderer {
 
     static func sanitizeURL(_ url: String) -> String? {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("javascript:") || lower.hasPrefix("vbscript:") || lower.hasPrefix("file:") { return nil }
-        if lower.hasPrefix("data:") && !lower.hasPrefix("data:image/") { return nil }
+        // 浏览器会剥离 URL 中的 C0 控制字符和 ASCII 制表符/换行后再解析协议，
+        // 必须直接拦截，防止 `java\tscript:` 或 `\u{0001}javascript:` 绕过协议检查。
+        if trimmed.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) { return nil }
+        let normalized = String(trimmed.unicodeScalars.filter { !$0.properties.isWhitespace }).lowercased()
+        if normalized.hasPrefix("javascript:") || normalized.hasPrefix("vbscript:") || normalized.hasPrefix("file:") { return nil }
+        if normalized.hasPrefix("data:") {
+            let safeDataPrefixes = ["data:image/png", "data:image/jpeg", "data:image/jpg",
+                                    "data:image/gif", "data:image/webp", "data:image/bmp", "data:image/avif"]
+            if !safeDataPrefixes.contains(where: { normalized.hasPrefix($0) }) { return nil }
+        }
         return trimmed
     }
 

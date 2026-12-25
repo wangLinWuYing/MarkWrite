@@ -153,12 +153,17 @@ final class OffscreenRenderer: NSObject, WKNavigationDelegate {
     /// 渲染后的正文（KaTeX / Mermaid 已处理）
     var bodyHTML: String? { resultHTML }
 
-    /// 还没交付（回调没来）—— 关窗时据此决定「能不能拆」
-    var isRunning: Bool { onRendered != nil }
+    /// 正在进行的后续异步操作数（如逐页生成 PDF / 打印），防止关窗时误拆 WebView
+    private var activeOperations = 0
+
+    /// 还没交付或仍在执行 PDF/打印 —— 关窗时据此决定「能不能拆」
+    var isRunning: Bool { onRendered != nil || activeOperations > 0 }
 
     /// ⌘P 显示系统面板，分页与版式由用户的打印设置决定。
     func printPage(completion: @escaping (Bool) -> Void) {
         guard let webView else { completion(false); return }
+        activeOperations += 1
+        defer { activeOperations = max(0, activeOperations - 1) }
         // 用副本：直接改 NSPrintInfo.shared 会把页边距改成本次的值，下次打印 / 别的文档都受影响
         let info = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo.shared
         info.topMargin = 36
@@ -182,6 +187,11 @@ final class OffscreenRenderer: NSObject, WKNavigationDelegate {
     /// 逐页指定 WebKit 的取景范围，默认范围只含首屏。按行框避开文字，保留 PDF 文本层。
     func makePDF(completion: @escaping (Data?) -> Void) {
         guard let webView else { completion(nil); return }
+        activeOperations += 1
+        let finishPDF: (Data?) -> Void = { [weak self] data in
+            self?.activeOperations = max(0, (self?.activeOperations ?? 1) - 1)
+            completion(data)
+        }
         let layout = """
         (function() {
             const content = document.getElementById('content');
@@ -209,9 +219,17 @@ final class OffscreenRenderer: NSObject, WKNavigationDelegate {
             let pages = [width, 0], start = 0, index = 0;
             while (start + limit < height) {
                 let edge = start + limit;
-                while (index < spans.length && spans[index][0] < edge) {
-                    const [top,bottom] = spans[index++];
-                    if (bottom > edge && top > start) edge = top;
+                while (index < spans.length && spans[index][1] <= start) index++;
+                let changed = true;
+                while (changed) {
+                    changed = false;
+                    for (let k = index; k < spans.length && spans[k][0] < edge; k++) {
+                        const [top, bottom] = spans[k];
+                        if (bottom > edge && top > start) {
+                            edge = top;
+                            changed = true;
+                        }
+                    }
                 }
                 pages.push(edge);
                 start = edge;
@@ -223,17 +241,17 @@ final class OffscreenRenderer: NSObject, WKNavigationDelegate {
         webView.evaluateJavaScript(layout) { value, _ in
             guard let dimensions = value as? [NSNumber], dimensions.count >= 3,
                   let output = NSMutableData(capacity: 65536),
-                  let consumer = CGDataConsumer(data: output) else { completion(nil); return }
+                  let consumer = CGDataConsumer(data: output) else { finishPDF(nil); return }
             let width = CGFloat(dimensions[0].doubleValue)
             var page = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
             guard width > 0, let pdf = CGContext(consumer: consumer, mediaBox: &page, nil) else {
-                completion(nil); return
+                finishPDF(nil); return
             }
             let scale = (page.width - 72) / width
             func render(_ index: Int) {
                 if index + 1 == dimensions.count {
                     pdf.closePDF()
-                    completion(output as Data)
+                    finishPDF(output as Data)
                     return
                 }
                 let top = CGFloat(dimensions[index].doubleValue)
@@ -244,7 +262,7 @@ final class OffscreenRenderer: NSObject, WKNavigationDelegate {
                     guard case .success(let data) = result, let provider = CGDataProvider(data: data as CFData),
                           let document = CGPDFDocument(provider), let slice = document.page(at: 1) else {
                         pdf.closePDF()
-                        completion(nil)
+                        finishPDF(nil)
                         return
                     }
                     let box = slice.getBoxRect(.mediaBox)

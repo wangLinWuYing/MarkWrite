@@ -145,17 +145,25 @@ struct StatusBarView: View {
 struct WindowAccessor: NSViewRepresentable {
     var onResolve: (NSWindow) -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window { self.onResolve(window) }
+    final class ProbeView: NSView {
+        var onResolve: ((NSWindow) -> Void)?
+        private weak var resolvedWindow: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, window !== resolvedWindow else { return }
+            resolvedWindow = window
+            onResolve?(window)
         }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onResolve = onResolve
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            if let window = nsView.window { self.onResolve(window) }
-        }
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.onResolve = onResolve
     }
 }

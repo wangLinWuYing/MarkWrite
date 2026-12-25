@@ -310,11 +310,11 @@ struct EditorView: NSViewRepresentable {
                 }
                 if let r = action.exitPrefixRange {
                     // 退出列表：这里是自己动 textStorage，所以必须按「shouldChangeText → 改 → didChangeText」
-                    // 三步走，撤销才算一次。（上面 insertText 那条路 AppKit 已代劳，不能再补一次。）
+                    // 三步走，撤销才算一次；且 didChangeText 必须在 setSelectedRange 之前，状态栏行列号才不滞后。
                     if shouldChangeText(in: r, replacementString: "\n") {
                         textStorage?.replaceCharacters(in: r, with: "\n")
-                        setSelectedRange(NSRange(location: r.location + 1, length: 0))
                         didChangeText()
+                        setSelectedRange(NSRange(location: r.location + 1, length: 0))
                     }
                     return
                 }
@@ -382,11 +382,12 @@ struct EditorView: NSViewRepresentable {
             guard shouldChangeText(in: NSRange(location: blockStart, length: blockLen), replacementString: result.text) else { return }
             textStorage?.replaceCharacters(in: NSRange(location: blockStart, length: blockLen), with: result.text)
             didChangeText()
-            // 选区跟着缩进走：起点随首行位移，终点随整块累计位移，中间各行一并算进去
+            // 选区跟着缩进走：起点随首行位移并钳制到块首，终点随整块累计位移，
+            // 避免选区从第 0 列开始反缩进时向右溢出到下一未选中的行。
             let newStart = max(blockStart, sel.location + result.firstLineDelta)
-            let newLen = max(0, sel.length + result.totalDelta - result.firstLineDelta)
+            let newEnd = max(newStart, sel.location + sel.length + result.totalDelta)
             let limit = max(0, (string as NSString).length - newStart)
-            setSelectedRange(NSRange(location: newStart, length: min(newLen, limit)))
+            setSelectedRange(NSRange(location: newStart, length: min(newEnd - newStart, limit)))
         }
     }
 
@@ -544,6 +545,9 @@ struct EditorView: NSViewRepresentable {
             // 另一个小节时，视口没动，侧栏的高亮就停在原处 —— 看起来像是没反应。
             // 光标所在行同样是最可靠的「当前小节」依据。
             model.updateActiveOutline(line: line)
+            if model.focusMode {
+                tv.needsDisplay = true
+            }
             if model.typewriterMode {
                 centerCursor()
             }
@@ -872,8 +876,9 @@ struct EditorView: NSViewRepresentable {
             // 以前是「行首字符已是基础色就认为整行干净、跳过复位」——这个假设不成立：
             // 代码行 `a "x"` 里删掉开引号后行首 a 本来就是基础色，整行被跳过，
             // 而新的 token 表里已经没有字符串，`x"` 就带着旧的字符串色留在那里，
-            // 一直要到这一行被重新编辑才会恢复。现在只多一次属性写入（整片一次，不是每行一次），
-            // 不会重新掉进「一行几十个 token 全写一遍」的性能坑里。
+            // 批量提交 NSTextStorage 属性变更，避免逐 token 触发 processEditing 与布局重绘
+            storage.beginEditing()
+            defer { storage.endEditing() }
             if let first = states.first, let last = states.last {
                 let whole = NSRange(location: first.range.location,
                                     length: last.range.location + last.range.length - first.range.location)
@@ -881,11 +886,8 @@ struct EditorView: NSViewRepresentable {
                     storage.addAttribute(.foregroundColor, value: baseColor, range: whole)
                 }
             }
-            var spans: [NSRange] = []
             for (lr, lang) in states {
-                let raw = ns.substring(with: lr)
-                var lineText = raw
-                if lineText.hasSuffix("\n") { lineText.removeLast() }
+                let lineText = Self.stripLineEnding(ns.substring(with: lr))
                 for token in SyntaxHighlighter.tokens(in: lineText, lang: lang) {
                     let r = NSRange(location: lr.location + token.range.location, length: min(token.range.length, ns.length - lr.location - token.range.location))
                     guard r.length > 0 else { continue }
@@ -894,18 +896,19 @@ struct EditorView: NSViewRepresentable {
                         storage.addAttribute(.foregroundColor, value: token.color, range: r)
                     }
                 }
-                spans.append(NSRange(location: lr.location, length: lr.length))
-            }
-            if let first = spans.first, let last = spans.last {
-                let span = NSRange(location: first.location, length: last.location + last.length - first.location)
-                storage.edited(.editedAttributes, range: span, changeInLength: 0)
             }
         }
 
+        private static func stripLineEnding(_ s: String) -> String {
+            var out = s
+            while let last = out.unicodeScalars.last, last == "\n" || last == "\r" {
+                out.unicodeScalars.removeLast()
+            }
+            return out
+        }
+
         private func fenceText(_ ns: NSString, _ lr: NSRange) -> String {
-            var t = ns.substring(with: lr)
-            if t.hasSuffix("\n") { t.removeLast() }
-            return t.trimmingCharacters(in: .whitespaces)
+            Self.stripLineEnding(ns.substring(with: lr)).trimmingCharacters(in: .whitespaces)
         }
 
         /// 行号区间里是否含围栏标记行（二分围栏索引；索引不可用时返回 true，宁可多重画也不错判）
@@ -919,24 +922,10 @@ struct EditorView: NSViewRepresentable {
         }
 
 
-        /// 围栏状态翻转时，往后延伸到「配对的那条围栏」为止：
-        /// 在 ``` 上面补一条 ``` 会让后面整段变代码，只重画当前行的话，后面几十行还是旧颜色。
+        /// 围栏状态翻转时，后续所有代码块的开闭奇偶都可能连带反转，因此延伸到文档末尾重绘。
+        /// 仅在用户编辑围栏标记行本身时触发，常规正文输入不受影响。
         private func extendedFenceRange(in ns: NSString, from range: NSRange) -> NSRange {
-            // 直接二分围栏行索引，找受影响区间之后的第一条围栏标记行。
-            // 以前是逐行往后扫，在最长的那篇稿子上改一个 ``` 要把后面几千行全扫一遍。
-            guard fenceIndexValid else {
-                return NSRange(location: range.location, length: ns.length - range.location)
-            }
-            let endLine = lineNumber(forCharacter: range.location + range.length)
-            var lo = 0, hi = fenceLines.count
-            while lo < hi { let mid = (lo + hi) / 2; if fenceLines[mid] <= endLine { lo = mid + 1 } else { hi = mid } }
-            guard lo < fenceLines.count else {
-                // 没有配对的围栏：后面全部受影响
-                return NSRange(location: range.location, length: ns.length - range.location)
-            }
-            let closeRange = lineRange(ofLine: fenceLines[lo], in: ns)
-            return NSRange(location: range.location,
-                           length: closeRange.location + closeRange.length - range.location)
+            NSRange(location: range.location, length: max(0, ns.length - range.location))
         }
 
         func applyFullHighlight(in tv: NSTextView) {
@@ -964,14 +953,11 @@ struct EditorView: NSViewRepresentable {
                       let m = note.object as? DocumentModel, m === self.model,
                       let text = note.userInfo?["text"] as? String,
                       let tv = self.textView,
-                      // 以前要求 tv.window === keyWindow：菜单是从弹出面板/对话框里触发时，
-                      // 插入会静默失败（点「插入表格」啥也没发生）。只要它是当前窗口的第一响应者链里
-                      // 的编辑器就够；后台窗口不响应，避免把内容塞进看不见的窗口。
-                      tv.window?.isKeyWindow == true || tv.window?.isMainWindow == true,
                       tv.isEditable else { return }
+                // 已通过 `m === self.model` 精确路由到目标文档，不再要求窗口为 key/main，
+                // 避免从访达拖图到后台窗口或跨应用截屏后图片已落盘却漏插 Markdown 链接。
+                if tv.hasMarkedText() { tv.unmarkText() }
                 let range = tv.selectedRange()
-                // insertText 自己会走 shouldChangeText 登记撤销、并自己发 textDidChange。
-                // 外面再补一次 shouldChangeText，等于给「插入表格」登记了两组撤销，⌘Z 要按两下。
                 tv.insertText(text, replacementRange: range)
             }
         }
@@ -983,11 +969,13 @@ struct EditorView: NSViewRepresentable {
                 forName: FormatAction.notification, object: nil, queue: .main
             ) { [weak self] note in
                 guard let self, let tv = self.textView,
-                      // 同插入片段：不再死卡 keyWindow，否则对话框关闭后立刻按 ⌘B 会没反应
                       tv.window?.isKeyWindow == true || tv.window?.isMainWindow == true,
                       tv.isEditable,
+                      !tv.hasMarkedText(),
                       let raw = note.userInfo?["action"] as? String,
                       let action = FormatAction(rawValue: raw) else { return }
+                // 焦点在查找栏或侧栏搜索框时，不误改正文
+                if let responder = tv.window?.firstResponder, responder is NSText, responder !== tv { return }
                 self.apply(action, to: tv)
             }
         }
@@ -1025,11 +1013,9 @@ struct EditorView: NSViewRepresentable {
                 newSelection = NSRange(location: range.location + (prefix as NSString).length, length: (selected as NSString).length)
             }
             if tv.shouldChangeText(in: range, replacementString: replacement) {
-                // shouldChangeText 已经登记了撤销；replace + didChangeText 是标准配对，
-                // 选区必须在 didChangeText 之后设置，否则会被文本变更重置到编辑点末尾
                 tv.textStorage?.replaceCharacters(in: range, with: replacement)
-                tv.setSelectedRange(newSelection)
                 tv.didChangeText()
+                tv.setSelectedRange(newSelection)
             }
         }
 
@@ -1042,9 +1028,8 @@ struct EditorView: NSViewRepresentable {
             guard tv.shouldChangeText(in: range, replacementString: replacement) else { return }
             tv.textStorage?.replaceCharacters(in: range, with: replacement)
             let urlStart = range.location + 1 + (label as NSString).length + 2
-            // 选区要在 didChangeText 之前设好，否则会被重置到替换区间末尾（光标跳出括号）
-            tv.setSelectedRange(NSRange(location: urlStart, length: 8))
             tv.didChangeText()
+            tv.setSelectedRange(NSRange(location: urlStart, length: 8))
         }
 
         private func transformBlock(_ tv: NSTextView, transform: ([String]) -> [String]) {
@@ -1062,15 +1047,16 @@ struct EditorView: NSViewRepresentable {
             let endLine = ns.lineRange(for: NSRange(location: endProbe, length: 0))
             let full = NSRange(location: startLine.location, length: endLine.location + endLine.length - startLine.location)
             let block = ns.substring(with: full)
-            let trailing = block.hasSuffix("\n")
+            // Swift 中 "\r\n" 视为单个字素簇，hasSuffix("\n") 对 CRLF 返回 false；需按标量判断。
+            let trailingLF = block.unicodeScalars.last == "\n"
             var lines = block.components(separatedBy: "\n")
-            if trailing { lines.removeLast() }
-            let newBlock = transform(lines).joined(separator: "\n") + (trailing ? "\n" : "")
+            if trailingLF { lines.removeLast() }
+            let newBlock = transform(lines).joined(separator: "\n") + (trailingLF ? "\n" : "")
             guard tv.shouldChangeText(in: full, replacementString: newBlock) else { return }
             tv.textStorage?.replaceCharacters(in: full, with: newBlock)
-            let length = max(0, (newBlock as NSString).length - (trailing ? 1 : 0))
-            tv.setSelectedRange(NSRange(location: full.location, length: length))
+            let length = max(0, (newBlock as NSString).length - (trailingLF ? 1 : 0))
             tv.didChangeText()
+            tv.setSelectedRange(NSRange(location: full.location, length: length))
         }
 
         private func toggleHeading(_ lines: [String], level: Int) -> [String] {

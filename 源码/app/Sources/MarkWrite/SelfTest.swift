@@ -1298,6 +1298,131 @@ func runSelfTestAndExit() -> Never {
     print("")
     print("== 4.3.1 整书导出和恢复保护 ==")
     checkRelease431(report)
+
+    print("")
+    print("== 4.3.2 安全、排版、CRLF 与工程回归 ==")
+    do {
+        // 1) 属性内暂存展开 XSS 与 EPUB XHTML 合法性
+        let xss = MarkdownRenderer.render("[x](https://a.com \"![a](x/tabindex=1/autofocus/onfocus=alert(1)/x)\")")
+        report(!xss.contains("<img") && xss.contains("title=\"![a](x/tabindex=1/autofocus/onfocus=alert(1)/x)\""),
+               "链接 title 内图片写法不展开为未转义 HTML（防零点击 XSS）", "实际: \(xss)")
+        let altCode = MarkdownRenderer.render("![`code`](fig.png)")
+        report(altCode.contains("alt=\"`code`\"") && !altCode.contains("alt=\"<code>"),
+               "图片 alt 内行内代码保持纯文本，不破坏 XHTML 属性", "实际: \(altCode)")
+        let altMath = MarkdownRenderer.render("![公式 $E=mc^2$](fig.png)")
+        report(altMath.contains("alt=\"公式 $E=mc^2$\"") && !altMath.contains("alt=\"公式 <span"),
+               "图片 alt 内数学公式保持纯文本，不破坏 <img> 标签", "实际: \(altMath)")
+
+        // 2) sanitizeURL 拦截控制字符、Tab 与 SVG data URL
+        report(MarkdownRenderer.sanitizeURL("java\tscript:alert(1)") == nil, "sanitizeURL 拦截含 Tab 的 javascript:")
+        report(MarkdownRenderer.sanitizeURL("\u{0001}javascript:alert(1)") == nil, "sanitizeURL 拦截含 C0 控制字符的 javascript:")
+        report(MarkdownRenderer.sanitizeURL("file\t:///etc/passwd") == nil, "sanitizeURL 拦截含 Tab 的 file:")
+        report(MarkdownRenderer.sanitizeURL("data:image/svg+xml,<svg/>") == nil, "sanitizeURL 拦截 data:image/svg+xml")
+        report(MarkdownRenderer.sanitizeURL("data:image/png;base64,iVBOR") != nil, "sanitizeURL 放行安全栅格 data:image/png")
+
+        // 3) 多行任务列表项不产生孤立 </p>
+        let taskMulti = MarkdownRenderer.render("- [x] 第一行任务\n  第二行续行")
+        report(taskMulti.contains("<p><input type=\"checkbox\"") && taskMulti.contains("</p>"),
+               "多行任务列表项 <p>…</p> 成对闭合（EPUB XHTML 合法）", "实际: \(taskMulti)")
+
+        // 4) 行内代码与行内数学保留内部反斜杠
+        let codeSlash = MarkdownRenderer.render(#"`\d+\.\d+` 和 `\`"#)
+        report(codeSlash.contains(#"<code>\d+\.\d+</code>"#) && codeSlash.contains(#"<code>\</code>"#),
+               "行内代码保留内部反斜杠且不误吞闭合反引号", "实际: \(codeSlash)")
+        let mathSlash = MarkdownRenderer.render(#"$S = \{1, 2, 3\}$ 与 $\$10$"#)
+        report(mathSlash.contains(#"data-tex="S = \{1, 2, 3\}""#) && mathSlash.contains(#"data-tex="\$10""#),
+               "行内数学保留 \\{ \\} 与 \\$ 等 LaTeX 转义", "实际: \(mathSlash)")
+        let escDollar = MarkdownRenderer.render(#"价格 \$100 到 \$200"#)
+        report(!escDollar.contains("mw-math") && escDollar.contains("$100"),
+               "数学外层的 \\$ 仍正常转义为普通字符", "实际: \(escDollar)")
+
+        // 5) align* 保留 \begin{align*}...\end{align*} 包装供 KaTeX 解析
+        let alignHTML = MarkdownRenderer.render("\\begin{align*}\na &= b \\\\\nc &= d\n\\end{align*}")
+        report(alignHTML.contains("\\begin{align*}") && alignHTML.contains("\\end{align*}"),
+               "align* 环境保留 \\begin/\\end 包装供 KaTeX 正常排版", "实际: \(alignHTML)")
+
+        // 6) 列表内围栏代码块含空行与 # 注释时不吞后文
+        let listCode = MarkdownRenderer.render("- 示例\n\n  ```sh\n  echo hi\n\n  # 注释\n  ```\n\n后续正文保持段落。")
+        report(listCode.contains("<p data-src-line=\"9\">后续正文保持段落。</p>") && listCode.contains("echo hi"),
+               "列表内围栏代码块不吞掉后续正文", "实际: \(listCode)")
+
+        // 7) 中文数字不误判为有序列表
+        let cjkNum = MarkdownRenderer.render("一. 第一条\n二. 第二条")
+        report(!cjkNum.contains("<ol>") && cjkNum.contains("一. 第一条"),
+               "中文数字「一.」「二.」不被误判为 <ol>", "实际: \(cjkNum)")
+
+        // 8) 单行 $$…$$ 后紧跟正文时不丢弃后文
+        let inlineMathTrail = MarkdownRenderer.render("$$E = mc^2$$ 是爱因斯坦质能方程。")
+        report(inlineMathTrail.contains("是爱因斯坦质能方程。") && inlineMathTrail.contains("data-tex=\"E = mc^2\""),
+               "单行 $$…$$ 后紧跟正文时不丢弃后文", "实际: \(inlineMathTrail)")
+
+        // 9) 脚注内引用另一条脚注
+        let nestedFn = MarkdownRenderer.render("正文[^1]\n\n[^1]: 见另注[^2]\n\n[^2]: 补充说明")
+        report(nestedFn.contains("id=\"fn-1\"") && nestedFn.contains("id=\"fn-2\"") && nestedFn.contains("补充说明"),
+               "脚注内嵌套引用另一条脚注时两条均正确输出", "实际: \(nestedFn)")
+
+        // 10) EPUB CRLF 标题提取与特殊字符图片名 ASCII 化
+        let (crlfTitle, crlfBody) = EpubExporter.splitTitleAndBody("---\r\ntitle: 测试\r\n---\r\n\r\n# 第一章\r\n正文内容", fallback: "fallback")
+        report(crlfTitle == "第一章" && crlfBody.contains("正文内容"),
+               "EPUB splitTitleAndBody 正确处理 CRLF 与 front matter", "title=\(crlfTitle.debugDescription)")
+        let imgRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mw-432-img-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: imgRoot) }
+        try? FileManager.default.createDirectory(at: imgRoot, withIntermediateDirectories: true)
+        let trickyImg = imgRoot.appendingPathComponent("图#1 100%.png")
+        let minPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0])
+        try? minPNG.write(to: trickyImg)
+        let chFile = imgRoot.appendingPathComponent("01.md")
+        try? "# 插图章\n\n![图](图%231%20100%25.png)\n".write(to: chFile, atomically: true, encoding: .utf8)
+        let epubOut = imgRoot.appendingPathComponent("out.epub")
+        if case .success = EpubExporter.export(root: imgRoot, output: epubOut),
+           let data = try? Data(contentsOf: epubOut),
+           let entries = MiniZip.read(data) {
+            let hasAsciiImg = entries.contains { $0.name == "OEBPS/images/img-001.png" }
+            let chap = entries.first { $0.name == "OEBPS/text/chap-001.xhtml" }.flatMap { String(data: $0.data, encoding: .utf8) } ?? ""
+            report(hasAsciiImg && chap.contains("../images/img-001.png"),
+                   "EPUB 含 #/%/空格的图片打包为规范 ASCII 路径", "entries=\(entries.map(\.name))")
+        } else {
+            report(false, "EPUB 特殊字符图片名导出应成功")
+        }
+
+        // 11) DiskStamp.read 对目录返回 nil
+        report(DiskStamp.read(imgRoot) == nil, "DiskStamp.read 对目录返回 nil")
+
+        // 12) UTF-32LE BOM 不误当 UTF-16LE 解码
+        let utf32 = Data([0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00])
+        report(DocumentModel.decodeTextDetectingEncoding(utf32).text == nil,
+               "UTF-32LE BOM 不被误判为带 NUL 的 UTF-16LE")
+
+        // 13) scanTree 含 images/ 空资源目录不误报 truncated，且子目录按自然序排列
+        let scanRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mw-432-scan-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: scanRoot) }
+        try? FileManager.default.createDirectory(at: scanRoot.appendingPathComponent("images"), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: scanRoot.appendingPathComponent("第一卷"), withIntermediateDirectories: true)
+        try? Data([1, 2, 3]).write(to: scanRoot.appendingPathComponent("images/a.png"))
+        try? "a".write(to: scanRoot.appendingPathComponent("第一卷/10.md"), atomically: true, encoding: .utf8)
+        try? "b".write(to: scanRoot.appendingPathComponent("第一卷/2.md"), atomically: true, encoding: .utf8)
+        let scan = DocumentModel.scanTree(root: scanRoot)
+        let subNames = scan.nodes.first(where: { $0.name == "第一卷" })?.children.map(\.name) ?? []
+        report(!scan.truncated && subNames == ["2.md", "10.md"],
+               "scanTree 忽略纯图片目录不误报截断，且子目录自然排序", "truncated=\(scan.truncated) kids=\(subNames)")
+
+        // 14) CRLF 围栏配对、语言识别、空列表退出、块缩进与 HTML 属性字符串着色
+        report(FencePairing.marker(in: "```\r\n")?.info == "", "CRLF 闭合围栏正确识别为空 info")
+        report(SyntaxHighlighter.fenceLanguage("```swift\r\n") == "swift", "CRLF 围栏语言正确识别")
+        let crlfExit = ListContinuation.analyze("- \r\n", cursorLocation: 2, insideFence: false)
+        report(crlfExit?.exitPrefixRange != nil, "CRLF 空列表项回车正确退出列表")
+        let crlfIndent = ListContinuation.indentBlock("a\r\nb\r\n", outdent: false)
+        report(crlfIndent.text == "  a\r\n  b\r\n", "CRLF 整块缩进不产生多余尾行", "实际: \(crlfIndent.text.debugDescription)")
+        let htmlTokens = SyntaxHighlighter.tokens(in: "<div class=\"hero\">hi</div>", lang: "html")
+        let nsHtml = "<div class=\"hero\">hi</div>" as NSString
+        report(htmlTokens.contains { nsHtml.substring(with: $0.range) == "\"hero\"" },
+               "HTML 闭合标签内的属性字符串保留独立着色 token")
+
+        // 15) 预览运行时防跳回与导出等图
+        let js = HTMLTemplate.runtimeJS
+        report(js.contains("MW.leafAnchors"), "预览运行时：lineAtTop 使用叶级锚点防止列表/表格内反向跳回")
+        report(js.contains("MW.whenImagesReady"), "预览运行时：导出前等待图片加载解码")
+    }
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

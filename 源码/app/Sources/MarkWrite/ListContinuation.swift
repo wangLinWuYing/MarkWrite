@@ -18,15 +18,15 @@ enum FencePairing {
         let info: String
     }
 
-    /// 一行如果是围栏标记，返回它的字符、长度与语言部分（调用方不必先 trim）
+    /// 一行如果是围栏标记，返回它的字符、长度与语言部分（调用方不必先 trim；兼容 CRLF）
     static func marker(in raw: String) -> Marker? {
-        let line = raw.trimmingCharacters(in: .whitespaces)
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = line.first, first == "`" || first == "~" else { return nil }
         var run = 0
         for ch in line { if ch == first { run += 1 } else { break } }
         guard run >= 3 else { return nil }
         let info = String(line.dropFirst(run))
-            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         // 开栏的语言串里不该出现反引号：```a`b 这种半截输入不算标记
         guard !(first == "`" && info.contains("`")) else { return nil }
         return Marker(ch: first, run: run, info: info)
@@ -101,7 +101,9 @@ enum ListContinuation {
         let loc = min(max(0, cursorLocation), ns.length)
         let lineRange = ns.lineRange(for: NSRange(location: loc, length: 0))
         var line = ns.substring(with: lineRange)
-        if line.hasSuffix("\n") { line.removeLast() }
+        while let last = line.unicodeScalars.last, last == "\n" || last == "\r" {
+            line.unicodeScalars.removeLast()
+        }
         let lineLength = (line as NSString).length
 
         // 标记匹配：缩进 + 无序/有序 + 空白 + 内容
@@ -186,14 +188,15 @@ enum ListContinuation {
         var totalDelta = 0
         let width = max(1, width)
         let lines = block.components(separatedBy: "\n")
+        let blockEndsWithLF = block.unicodeScalars.last == "\n"
         for (i, line) in lines.enumerated() {
             // components 在结尾换行处会多切出一个空串，它不代表真实的一行：
             // 倒数第二行末尾那个 \n 已经由下面的 `if i < lines.count - 1` 补上了，
             // 所以这里不能再补一次（否则每缩进一次块尾就多一行空白），直接跳过。
-            let isTrailingPhantom = (i == lines.count - 1 && line.isEmpty && block.hasSuffix("\n"))
+            let isTrailingPhantom = (i == lines.count - 1 && line.isEmpty && blockEndsWithLF)
             if isTrailingPhantom { continue }
             var delta = 0
-            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // 空行不补缩进（否则整段尾部会拖一串空白），反缩进也无事可做
                 out += line
             } else if outdent {

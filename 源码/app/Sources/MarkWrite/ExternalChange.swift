@@ -21,6 +21,7 @@ struct DiskStamp: Equatable, Codable {
     /// 取不到文件信息（不存在 / 无权限 / 是目录）时返回 nil
     static func read(_ url: URL) -> DiskStamp? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path),
+              (attrs[.type] as? FileAttributeType) != .typeDirectory,
               let date = attrs[.modificationDate] as? Date,
               let size = attrs[.size] as? NSNumber else { return nil }
         return DiskStamp(modificationDate: date, size: size.intValue,

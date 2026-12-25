@@ -150,15 +150,23 @@ final class DocumentModel: ObservableObject, Identifiable {
         return name.isEmpty ? "文件夹" : name
     }
 
+    private var cursorObserver: NSObjectProtocol?
+
     init() {
         // 初值必须先字面量初始化，再在这里读偏好——在属性默认值里读 Prefs 会踩 Swift 的初始化顺序
         fontSize = FontScale.clamp(Prefs.defaultFontSize)
         previewZoom = FontScale.zoom(for: fontSize)
         renderedHTML = MarkdownRenderer.render(text)
         outline = DocumentModel.outlineEntries(from: renderedHTML)
-        NotificationCenter.default.addObserver(forName: .mwCursorMoved, object: self, queue: .main) { [weak self] note in
+        cachedWordCount = MarkdownRenderer.wordCount(text)
+        cachedCharCount = MarkdownRenderer.charCount(text)
+        cursorObserver = NotificationCenter.default.addObserver(forName: .mwCursorMoved, object: self, queue: .main) { [weak self] note in
             self?.cursorInfo = note.userInfo?["info"] as? String ?? ""
         }
+    }
+
+    deinit {
+        if let cursorObserver { NotificationCenter.default.removeObserver(cursorObserver) }
     }
 
     // MARK: 预览（防抖 + 本地图片内联 + 大纲提取）
@@ -167,10 +175,24 @@ final class DocumentModel: ObservableObject, Identifiable {
     private var renderGeneration = 0
     private let cacheLock = NSLock()
 
+    private func nextRenderGeneration() -> Int {
+        cacheLock.lock()
+        renderGeneration += 1
+        let g = renderGeneration
+        cacheLock.unlock()
+        return g
+    }
+
+    private func currentRenderGeneration() -> Int {
+        cacheLock.lock()
+        let g = renderGeneration
+        cacheLock.unlock()
+        return g
+    }
+
     func schedulePreview() {
         renderWork?.cancel()
-        renderGeneration += 1
-        let generation = renderGeneration
+        let generation = nextRenderGeneration()
         let snapshot = text
         let docDir = fileURL?.deletingLastPathComponent()
         DispatchQueue.main.async { [weak self] in
@@ -186,13 +208,9 @@ final class DocumentModel: ObservableObject, Identifiable {
         let debounce: TimeInterval = (snapshot as NSString).length > 200_000 ? 0.5 : 0.12
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            // 过期的防抖任务不要再去排队：以前这里有 0.12 秒防抖，打字快时每个键都会
-            // 排一个 work，`DispatchWorkItem.cancel()` 又拦不住「已经进队」的那些，
-            // 后台队列里就积一串各自渲染全文的任务（长稿上内存与 CPU 一起飙）。
-            // generation 判断原本只在后台闭包里，迟到一步；这里提前到入队之前。
-            guard generation == self.renderGeneration else { return }
+            guard generation == self.currentRenderGeneration() else { return }
             self.renderQueue.async { [weak self] in
-                guard let self, generation == self.renderGeneration else { return }
+                guard let self, generation == self.currentRenderGeneration() else { return }
                 // 渲染 / 图片内联 / 大纲 / 字数全部在后台线程完成
                 var html = MarkdownRenderer.render(snapshot)
                 // 缓存按进程生命周期只增不减：长时间写作里截图不断插入，
@@ -203,7 +221,7 @@ final class DocumentModel: ObservableObject, Identifiable {
                 let wc = MarkdownRenderer.wordCount(snapshot)
                 let cc = MarkdownRenderer.charCount(snapshot)
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, generation == self.renderGeneration else { return }
+                    guard let self, generation == self.currentRenderGeneration() else { return }
                     if html != self.renderedHTML { self.renderedHTML = html }
                     if newOutline != self.outline {
                         self.outline = newOutline
@@ -211,8 +229,8 @@ final class DocumentModel: ObservableObject, Identifiable {
                     }
                     self.cachedWordCount = wc
                     self.cachedCharCount = cc
-                    if !self.isProgrammaticChange {
-                        self.sessionDeltaWords = wc - (self.sessionBaseWords ?? 0)
+                    if let base = self.sessionBaseWords {
+                        self.sessionDeltaWords = wc - base
                     }
                 }
             }
@@ -243,7 +261,7 @@ final class DocumentModel: ObservableObject, Identifiable {
     func cancelRender() {
         renderWork?.cancel()
         renderWork = nil
-        renderGeneration += 1
+        _ = nextRenderGeneration()
     }
 
     private func trimImageCacheIfNeeded() {
@@ -272,8 +290,12 @@ final class DocumentModel: ObservableObject, Identifiable {
             let raw = ns.substring(with: srcRange)
             let lower = raw.lowercased()
             if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:") || lower.hasPrefix("file:") { continue }
-            // 中文/空格文件名在 Markdown 里常写成 %E4%B8%AD 形式，解码后再找文件
-            let decoded = raw.removingPercentEncoding ?? raw
+            // 还原 HTML 实体（如文件名含 & 被渲染器转成 &amp;）后再解码百分比编码
+            let unescaped = raw
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&#39;", with: "'")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+            let decoded = unescaped.removingPercentEncoding ?? unescaped
             let abs: URL
             if decoded.hasPrefix("/") {
                 abs = URL(fileURLWithPath: decoded)
@@ -710,7 +732,8 @@ final class DocumentModel: ObservableObject, Identifiable {
         guard depth <= workspaceMaxDepth else { return [] }
         guard budget > 0 else { truncated = true; return [] }
         let fm = FileManager.default
-        let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        let items = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
         var nodes: [WorkspaceNode] = []
         for item in items {
             let name = item.lastPathComponent
@@ -729,18 +752,14 @@ final class DocumentModel: ObservableObject, Identifiable {
                 // 已经从这个目录扫过一遍（多半是符号链接指回来的）：跳过，别再递归
                 guard visited.insert(real).inserted else { continue }
                 let kids = scanDir(item, depth: depth + 1, budget: &budget, visited: &visited, truncated: &truncated)
-                // 层级超限 / 预算用尽时 kids 一定是空的；这种目录以前被整条丢掉，
-                // 用户在侧栏里根本看不到它存在，只会觉得「我的稿子少了一个文件夹」。
-                // 里面确实有正文就直接保留成空文件夹，让人能自己拖进来打开。
-                // 层级超限不看正文：再往里翻也翻不出东西，留一个点开就空的文件夹只是噪声。
-                if kids.isEmpty && depth + 1 > workspaceMaxDepth { continue }
+                // 层级超限：若该目录里实际还有文稿或子目录，标记为截断后跳过
+                if kids.isEmpty && depth + 1 > workspaceMaxDepth {
+                    if hasDirectText(item) { truncated = true }
+                    continue
+                }
+                // 空目录 / 纯图片资源目录（例如本软件自动创建的 images/）：直接跳过，不应误报「目录超过 2000 项」
                 if kids.isEmpty {
-                    guard hasDirectText(item) else {
-                        // 里面只有更深的子目录：新树里会一个节点都不显示，可那里确实藏着稿子。
-                        // 标成截断 —— 「仅显示一部分」比「这里什么都没有」诚实。
-                        truncated = true
-                        continue
-                    }
+                    guard hasDirectText(item) else { continue }
                 }
                 budget -= 1
                 nodes.append(WorkspaceNode(url: item, name: name, isDir: true, children: kids))
@@ -749,7 +768,9 @@ final class DocumentModel: ObservableObject, Identifiable {
                 nodes.append(WorkspaceNode(url: item, name: name, isDir: false, children: []))
             }
         }
-        return nodes
+        return nodes.sorted {
+            $0.isDir && !$1.isDir || $0.isDir == $1.isDir && $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 
     private static func hasDirectText(_ dir: URL) -> Bool {
@@ -800,9 +821,12 @@ final class DocumentModel: ObservableObject, Identifiable {
         // 有 query 就能在渲染时认出「这份结果已经过期」，改为显示「正在搜索…」。
         searchResultQuery = query
         workspaceQueue.async { [weak self] in
-            let result = Self.searchVault(root: root, query: query)
+            let exists = Self.folderExists(root)
+            let result = exists ? Self.searchVault(root: root, query: query)
+                                : VaultSearch(hits: [], truncated: false, skippedLargeFiles: 0)
             DispatchQueue.main.async { [weak self] in
                 guard let self, gen == self.searchGeneration else { return }
+                self.workspaceMissing = !exists
                 self.workspaceSearchResults = result.hits
                 self.searchTruncated = result.truncated
                 self.searchSkippedFiles = result.skippedLargeFiles
@@ -1081,14 +1105,16 @@ final class DocumentModel: ObservableObject, Identifiable {
         let head = [UInt8](data.prefix(2))
         if head.count == 2 {
             // 带 BOM 的 UTF-16 写回去时把 BOM 一并写回（见 FileEncoding.data）：
-            // 不带 BOM 的 UTF-16 是「靠猜才认出来的」，写回时也不补，
-            // 保持文件原样，别的工具照旧能认。
-            if head[0] == 0xFF, head[1] == 0xFE,
-               let s = String(data: data.dropFirst(2), encoding: .utf16LittleEndian) {
+            // 排除 UTF-32LE BOM (FF FE 00 00) 以及解码后含内嵌 NUL 的二进制伪匹配。
+            let isUTF32LE = data.count >= 4 && data[2] == 0 && data[3] == 0
+            if head[0] == 0xFF, head[1] == 0xFE, !isUTF32LE,
+               let s = String(data: data.dropFirst(2), encoding: .utf16LittleEndian),
+               !s.unicodeScalars.contains(where: { $0.value == 0 }) {
                 return (s, FileEncoding(.utf16LittleEndian, bom: [0xFF, 0xFE]))
             }
             if head[0] == 0xFE, head[1] == 0xFF,
-               let s = String(data: data.dropFirst(2), encoding: .utf16BigEndian) {
+               let s = String(data: data.dropFirst(2), encoding: .utf16BigEndian),
+               !s.unicodeScalars.contains(where: { $0.value == 0 }) {
                 return (s, FileEncoding(.utf16BigEndian, bom: [0xFE, 0xFF]))
             }
         }
@@ -1273,6 +1299,8 @@ final class DocumentModel: ObservableObject, Identifiable {
                 target = FileEncoding.utf8
                 encodingSwitched = true
             }
+            let oldRoot = effectiveWorkspaceURL
+            let oldDir = fileURL?.deletingLastPathComponent()
             try target.data(for: text).write(to: url, options: .atomic)
             fileEncoding = target
             if encodingSwitched {
@@ -1288,6 +1316,17 @@ final class DocumentModel: ObservableObject, Identifiable {
             diskStamp = DiskStamp.read(url)
             externalPromptedStamp = nil
             externalMissingReported = false
+            RecentFiles.shared.push(url)
+            if !Self.sameFile(oldRoot, effectiveWorkspaceURL) {
+                workspaceSearchQuery = ""
+                clearSearchResults()
+            }
+            if !Self.sameFile(oldDir, url.deletingLastPathComponent()) {
+                cacheLock.lock()
+                imageDataURLCache.removeAll()
+                cacheLock.unlock()
+                schedulePreview()
+            }
             refreshSidebar()
             clearAutosave()
             WindowManager.shared.refreshTitle(for: self)
@@ -1352,9 +1391,17 @@ final class DocumentModel: ObservableObject, Identifiable {
         case .changed:
             if !isDirty {
                 // 本地没有改动：磁盘上那一版就是唯一的新稿，直接换过来。
-                // 保留旧内容等于让用户对着过期稿继续读、继续改。
-                guard load(url) else { return }
-                cursorInfo = "已重新载入磁盘上的新版本"
+                // 若该磁盘版本不可读（例如被改权限或覆写为二进制），同一磁盘戳只报错一次，
+                // 避免点完「好」后窗口重新成为 key 触发死循环弹窗。
+                guard !externalPromptInFlight, externalPromptedStamp != current else { return }
+                externalPromptInFlight = true
+                let reloaded = load(url)
+                externalPromptInFlight = false
+                if reloaded {
+                    cursorInfo = "已重新载入磁盘上的新版本"
+                } else {
+                    externalPromptedStamp = current
+                }
                 return
             }
             guard !externalPromptInFlight else { return }
@@ -1413,6 +1460,7 @@ final class DocumentModel: ObservableObject, Identifiable {
     // MARK: 图片插入（粘贴 / 拖入）
 
     func insertPastedImage(_ data: Data) {
+        guard editorEditable else { return }
         guard fileURL != nil else {
             presentError("先保存文档", "粘贴图片需要先把当前文档保存到磁盘（⌘S），图片会存放在文档旁的 images/ 目录。")
             return
@@ -1428,6 +1476,7 @@ final class DocumentModel: ObservableObject, Identifiable {
     }
 
     func insertImageFile(at url: URL) {
+        guard editorEditable else { return }
         guard fileURL != nil else {
             presentError("先保存文档", "插入图片需要先把当前文档保存到磁盘（⌘S），图片会存放在文档旁的 images/ 目录。")
             return
@@ -1533,11 +1582,12 @@ final class DocumentModel: ObservableObject, Identifiable {
 
     /// 交互式截屏（⌘⌥V）：系统截图 → 自动入库 → 插入相对引用
     func insertScreenshot() {
-        guard fileURL != nil else {
+        guard editorEditable else { return }
+        guard let targetFile = fileURL else {
             presentError("先保存文档", "截图插入需要先把当前文档保存到磁盘（⌘S），截图会存放在文档旁的 images/ 目录。")
             return
         }
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mw-shot-\(Int(Date().timeIntervalSince1970)).png")
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mw-shot-\(UUID().uuidString).png")
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         proc.arguments = ["-i", tmp.path]
@@ -1545,6 +1595,7 @@ final class DocumentModel: ObservableObject, Identifiable {
             DispatchQueue.main.async {
                 defer { try? FileManager.default.removeItem(at: tmp) }
                 guard proc.terminationStatus == 0, FileManager.default.fileExists(atPath: tmp.path), let self else { return }
+                guard Self.sameFile(self.fileURL, targetFile), self.editorEditable else { return }
                 self.insertImageFile(at: tmp)
             }
         }
@@ -1862,6 +1913,7 @@ final class DocumentModel: ObservableObject, Identifiable {
     // MARK: 内部
 
     private func setContent(_ content: String, url: URL?, encoding: FileEncoding? = nil) {
+        let oldRoot = effectiveWorkspaceURL
         // 文档真的被换掉了，这时候才兑现「不保存」
         pendingDiscard = false
         // 上一份文档的后台渲染可能还在队列里：它的 generation 早于这次换文，
@@ -1919,9 +1971,9 @@ final class DocumentModel: ObservableObject, Identifiable {
         // 在这个窗口随手打开一个外部文件不该把它们的记忆抹掉。
         if let ws = workspaceURL, let f = fileURL, !Self.pathContains(ws, f) {
             workspaceURL = nil
-            if Prefs.workspacePath == ws.path { Prefs.workspacePath = nil }
-            // 换了目录，上一轮的关键词检索结果指向的是旧目录里的文件：
-            // 搜索框里还留着词时不动它会一直显示旧命中，点进去又跳回旧目录。
+        }
+        // 无论是显式工作区还是隐式目录，只要实际工作区根变了就清空上一轮搜索结果
+        if !Self.sameFile(oldRoot, effectiveWorkspaceURL) {
             workspaceSearchQuery = ""
             clearSearchResults()
         }

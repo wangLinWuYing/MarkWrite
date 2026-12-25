@@ -184,16 +184,18 @@ enum EpubExporter {
             if let hit = assets[key] {
                 asset = hit
             } else {
-                var name = file.lastPathComponent.isEmpty ? "image.\(ext.isEmpty ? "png" : ext)" : file.lastPathComponent
-                var suffix = 2
-                let stem = (name as NSString).deletingPathExtension
-                let extPart = (name as NSString).pathExtension
-                while usedHrefs.contains("images/" + name) {
-                    name = extPart.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(extPart)"
-                    suffix += 1
+                // 使用纯 ASCII 顺序命名（与 text/chap-001.xhtml 一致），彻底规避文件名含 `#`、`?`、`%` 或空格
+                // 在 EPUB 3 URI 解析中失效或跨子目录大小写冲突的问题。
+                let safeExt = ext.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                let fileExt = safeExt.isEmpty ? "png" : safeExt
+                var seq = usedHrefs.count + 1
+                var href = String(format: "images/img-%03d.%@", seq, fileExt)
+                while usedHrefs.contains(href) {
+                    seq += 1
+                    href = String(format: "images/img-%03d.%@", seq, fileExt)
                 }
-                usedHrefs.insert("images/" + name)
-                asset = Asset(href: "images/" + name, data: data, mime: mime)
+                usedHrefs.insert(href)
+                asset = Asset(href: href, data: data, mime: mime)
                 assets[key] = asset
             }
             // 章节文件在 OEBPS/text/ 下，图片在 OEBPS/images/ 下。
@@ -206,7 +208,10 @@ enum EpubExporter {
 
     /// 标题 = 文件内首个 H1/H2（含 # 前缀行）；正文 = 去掉标题行后的渲染结果
     static func splitTitleAndBody(_ text: String, fallback: String) -> (String, String) {
-        var lines = text.components(separatedBy: "\n")
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var lines = normalized.components(separatedBy: "\n")
         // YAML front matter 先跳过，否则第一篇通常是 `---` 开头，标题永远取不到、退回文件名。
         // 关键：这段**只用来找标题**，不能真的从 lines 里删掉 —— 没有标题时下面会把整个
         // lines 当正文，一删就把 front matter 之后的开头几行（常常正是首段）永久丢了。

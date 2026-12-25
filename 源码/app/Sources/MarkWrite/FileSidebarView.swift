@@ -233,7 +233,16 @@ struct FileSidebarView: View {
 
     @ViewBuilder
     private var searchResults: some View {
-        if model.searchSearching || resultsAreStale {
+        if model.effectiveWorkspaceURL == nil {
+            VStack(spacing: 8) {
+                Spacer()
+                Text("请先打开工作区或保存当前文档")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else if model.searchSearching || resultsAreStale {
             VStack(spacing: 8) {
                 Spacer()
                 ProgressView().controlSize(.small)

@@ -101,7 +101,7 @@ final class QuickOpenController: NSObject, ObservableObject {
 
     func show(in model: DocumentModel) {
         self.model = model
-        self.ownerWindow = NSApp.keyWindow
+        self.ownerWindow = WindowManager.shared.controller(for: model)?.window ?? NSApp.keyWindow
         files = availableFiles(in: model)
         query = ""
         selected = 0
@@ -169,6 +169,8 @@ final class QuickOpenController: NSObject, ObservableObject {
         // 面板消失、编辑器还是原来那篇，看起来像「⇧⌘P 选了没反应」。
         if m.load(file.url) {
             close()
+        } else {
+            DispatchQueue.main.async { self.refocusPanel(restoring: previousResponder) }
         }
     }
 

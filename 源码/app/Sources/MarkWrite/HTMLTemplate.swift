@@ -177,6 +177,7 @@ enum HTMLTemplate {
 
       // 锚点缓存：渲染后重建一次，滚动时只做二分 / 几何查询
       MW._anchors = null;
+      MW._leafAnchors = null;
       MW.anchors = function () {
         if (MW._anchors) return MW._anchors;
         var nodes = document.querySelectorAll('#content [data-src-line]');
@@ -190,6 +191,19 @@ enum HTMLTemplate {
         return list;
       };
 
+      // 仅含叶级锚点：ul/ol/blockquote/table 等容器的 bottom 等于最末子项的 bottom，
+      // 与子项混排会破坏 bottom 单调递增，导致 lineAtTop 二分跳回容器顶部。
+      MW.leafAnchors = function () {
+        if (MW._leafAnchors) return MW._leafAnchors;
+        var all = MW.anchors();
+        var leaves = [];
+        for (var i = 0; i < all.length; i++) {
+          if (!all[i].el.querySelector('[data-src-line]')) leaves.push(all[i]);
+        }
+        MW._leafAnchors = leaves.length ? leaves : all;
+        return MW._leafAnchors;
+      };
+
       MW.scrollToLine = function (line) {
         if (!MW.SYNC) return;
         var el = MW.blockFor(line);
@@ -201,7 +215,7 @@ enum HTMLTemplate {
       };
 
       MW.lineAtTop = function () {
-        var anchors = MW.anchors();
+        var anchors = MW.leafAnchors();
         var probe = 12;
         // 出现在视口顶部的块必定是连续的几段：从中间二分找到第一个 bottom > probe 的锚点起点，
         // 再往回退一点兜住高度为 0 的块（例如空的 <p>）。
@@ -354,10 +368,12 @@ enum HTMLTemplate {
         el.innerHTML = html;
         // 内容换了，滚动锚点表必须整张作废（否则二分拿到的是上一版 DOM 的节点）
         MW._anchors = null;
+        MW._leafAnchors = null;
         MW.enhance();
         MW.postprocess().then(function () {
           // Mermaid / KaTeX 把节点换成新内容后锚点元素还在原位，但尺寸变了，重新取一次更稳
           MW._anchors = null;
+          MW._leafAnchors = null;
           var max2 = document.documentElement.scrollHeight - window.innerHeight;
           if (max2 > 8) {
             // 这一步也是程序滚动：postprocess 可能拖到几百毫秒（图表多的时候更久），
@@ -403,6 +419,22 @@ enum HTMLTemplate {
         return Promise.resolve();
       };
 
+      MW.whenImagesReady = function () {
+        var imgs = Array.prototype.slice.call(document.querySelectorAll('#content img'));
+        if (!imgs.length) return Promise.resolve();
+        var waitAll = Promise.all(imgs.map(function (img) {
+          if (img.complete) {
+            return (typeof img.decode === 'function') ? img.decode().catch(function () { }) : Promise.resolve();
+          }
+          return new Promise(function (resolve) {
+            img.addEventListener('load', resolve, { once: true });
+            img.addEventListener('error', resolve, { once: true });
+          });
+        }));
+        var timeout = new Promise(function (resolve) { setTimeout(resolve, 6000); });
+        return Promise.race([waitAll, timeout]);
+      };
+
       // 「渲染完了」与「渲染结果非空」必须分开记：以前只看结果是否为空串，
       // 空文档（或只剩 front matter 的文档）正文本来就是空的，轮询会一直等到超时，
       // 用户点一次导出要干等半分钟，还收到一句不成立的「渲染超时」。
@@ -413,7 +445,7 @@ enum HTMLTemplate {
         if (!el) { window.__mwExportDone = true; window.__mwExportResult = ''; return; }
         el.innerHTML = html;
         MW.postprocess().then(function () {
-          return MW.whenMathReady();
+          return Promise.all([MW.whenMathReady(), MW.whenImagesReady()]);
         }).then(function () {
           window.__mwExportDone = true;
           window.__mwExportResult = el.innerHTML;

@@ -134,10 +134,14 @@ enum MiniZip {
         let bytes = [UInt8](archive)
         // EOCD 本身就是 22 字节：以前的 `> 22` 把「合法但没有任何条目」的包判成了坏包
         guard bytes.count >= 22 else { return nil }
-        // 从尾部找 EOCD 签名 0x06054B50
+        // 从尾部找 EOCD 签名 0x06054B50，并校验 commentLen 恰好覆盖到末尾，
+        // 避免归档注释里碰巧出现 50 4B 05 06 字节序列时误判 EOCD 偏移。
         var eocd = bytes.count - 22
         while eocd >= 0 {
-            if bytes[eocd] == 0x50, bytes[eocd+1] == 0x4B, bytes[eocd+2] == 0x05, bytes[eocd+3] == 0x06 { break }
+            if bytes[eocd] == 0x50, bytes[eocd+1] == 0x4B, bytes[eocd+2] == 0x05, bytes[eocd+3] == 0x06 {
+                let cLen = Int(UInt16(bytes[eocd + 20]) | (UInt16(bytes[eocd + 21]) << 8))
+                if eocd + 22 + cLen == bytes.count { break }
+            }
             eocd -= 1
         }
         guard eocd >= 0 else { return nil }
@@ -164,11 +168,13 @@ enum MiniZip {
             guard inBounds(ptr, 46), u32(ptr) == 0x02014B50 else { return nil }
             guard let method = u16(ptr + 10),
                   let crc = u32(ptr + 16),
+                  let compSize32 = u32(ptr + 20),
                   let size32 = u32(ptr + 24),
                   let nameLen16 = u16(ptr + 28),
                   let extraLen16 = u16(ptr + 30),
                   let commentLen16 = u16(ptr + 32),
                   let localOffset32 = u32(ptr + 42) else { return nil }
+            guard method == 0, compSize32 == size32 else { return nil }
             let size = Int(size32)
             let nameLen = Int(nameLen16)
             let extraLen = Int(extraLen16)
@@ -176,14 +182,16 @@ enum MiniZip {
             let localOffset = Int(localOffset32)
             guard inBounds(ptr + 46, nameLen) else { return nil }
             let name = String(bytes: bytes[(ptr+46)..<(ptr+46+nameLen)], encoding: .utf8) ?? ""
-            // Local header：30 字节固定 + 名 + extra。这里的 extra 长度要读 local header 自己的，
-            // 不能沿用中央目录的；两个 offset 都得先验证。
-            guard inBounds(localOffset, 30), let localExtra = u16(localOffset + 28) else { return nil }
-            let dataStart = localOffset + 30 + nameLen + Int(localExtra)
+            // Local header：30 字节固定 + localNameLen + localExtra。签名、名长与 extra 长都从 local header 读取。
+            guard inBounds(localOffset, 30),
+                  u32(localOffset) == 0x04034B50,
+                  let localNameLen = u16(localOffset + 26),
+                  let localExtra = u16(localOffset + 28) else { return nil }
+            let dataStart = localOffset + 30 + Int(localNameLen) + Int(localExtra)
             guard inBounds(dataStart, size) else { return nil }
             let data = Data(bytes[dataStart..<(dataStart+size)])
             // STORE 专用读取器：校验 CRC
-            guard method == 0, crc32(data) == crc else { return nil }
+            guard crc32(data) == crc else { return nil }
             out.append(ReadEntry(name: name, data: data))
             ptr += 46 + nameLen + extraLen + commentLen
         }

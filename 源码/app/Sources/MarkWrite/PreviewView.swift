@@ -134,20 +134,24 @@ struct PreviewView: NSViewRepresentable {
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                if url.scheme == "http" || url.scheme == "https" {
+                let scheme = url.scheme?.lowercased() ?? ""
+                if scheme == "http" || scheme == "https" {
                     NSWorkspace.shared.open(url)
                     decisionHandler(.cancel)
                     return
                 }
-                if url.fragment != nil {
+                // 仅允许壳页自身（about:blank#...）的页内锚点跳转；
+                // 带 #fragment 的外部自定义协议（如 obsidian://...#sec）应交给系统打开。
+                if scheme == "about", url.fragment != nil {
                     decisionHandler(.allow)
                     return
                 }
-                // `mailto:` / `tel:` / 其他交给系统的协议：以前这里一律 `.cancel`，
-                // 正文里写 `[写信](mailto:a@b.com)` 点了毫无反应，也不会有任何提示。
-                // 只有真正没有协议的（相对路径，壳页基址是 about:blank 解析不出来）
-                // 留给 JS 侧上报 —— 见 HTMLTemplate 里对 <a href> 的拦截。
-                if let scheme = url.scheme?.lowercased(), !scheme.isEmpty {
+                // 明确拦截危险协议，避免 file:/javascript:/vbscript:/data: 透传给系统打开
+                if ["file", "javascript", "vbscript", "data"].contains(scheme) {
+                    decisionHandler(.cancel)
+                    return
+                }
+                if !scheme.isEmpty {
                     NSWorkspace.shared.open(url)
                     decisionHandler(.cancel)
                     return

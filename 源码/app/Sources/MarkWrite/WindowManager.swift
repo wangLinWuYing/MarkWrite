@@ -29,9 +29,9 @@ final class WindowManager: NSObject {
         let key = NSApp.keyWindow
         if let key, let controller = controller(for: key) { return controller.model }
         if let main = NSApp.mainWindow, let controller = controller(for: main) { return controller.model }
-        if let last = lastActiveModel { return last }
-        if let mainModel { return mainModel }
-        return controllers.last?.model
+        if let last = lastActiveModel, controller(for: last) != nil { return last }
+        if let mainModel, controller(for: mainModel) != nil { return mainModel }
+        return controllers.last(where: { $0.window != nil })?.model ?? mainModel
     }
 
     /// 最近一次成为主窗口的文档模型（面板 / 非文档窗口在前台时用来兜底）
@@ -41,11 +41,14 @@ final class WindowManager: NSObject {
         // 只记「还挂着窗口的」模型：窗口关掉之后模型可能还活着（SwiftUI 的 @StateObject、
         // 导出任务持有），把这种已关闭的模型记成「最近写作的文档」，
         // 下次在无文档窗口时按 ⌘S 就会写错文件。
-        guard mainModel === model || controllers.contains(where: { $0.model === model && $0.window != nil }) else { return }
+        guard controllers.contains(where: { $0.model === model && $0.window != nil }) else { return }
         lastActiveModel = model
     }
 
-    var primaryModel: DocumentModel? { mainModel ?? controllers.first?.model }
+    var primaryModel: DocumentModel? {
+        if let mainModel, controller(for: mainModel) != nil { return mainModel }
+        return controllers.first(where: { $0.window != nil })?.model ?? mainModel
+    }
 
     func controller(for window: NSWindow) -> WindowController? {
         controllers.first { $0.window === window }
@@ -130,11 +133,12 @@ final class WindowManager: NSObject {
     /// 遍历所有窗口的文档模型（主题推送等全局操作用）
     func forEachModel(_ body: (DocumentModel) -> Void) {
         var seen = Set<ObjectIdentifier>()
-        for controller in controllers {
+        for controller in controllers where controller.window != nil {
             let m = controller.model
             if seen.insert(ObjectIdentifier(m)).inserted { body(m) }
         }
-        if let mainModel, seen.insert(ObjectIdentifier(mainModel)).inserted { body(mainModel) }
+        if let mainModel, controller(for: mainModel) != nil,
+           seen.insert(ObjectIdentifier(mainModel)).inserted { body(mainModel) }
     }
 
     /// 弹窗/关闭确认之后把键盘焦点还给编辑器。
@@ -240,11 +244,12 @@ final class WindowManager: NSObject {
         // （它们已经不会再被任何回调摘掉），趁这时候收一遍（见 DocumentModel.cancelExports）。
         let closing = controllers.first { $0.window === window }?.model
         controllers.removeAll { $0.window === window }
+        if closing === mainModel { mainModel = nil }
         closing?.cancelExports()
         // 关掉的那个窗口如果正是 lastActiveModel 的，清掉它：
-        // 否则下次在 ⇧⌘P 面板里按 ⌘S，activeModel 会回落到一篇已经关掉的文档上，存错文件。
+        // 否则下次在 ⇧⌘P 面板里按 ⌘S 或从访达双击文件，activeModel 会回落到已关闭的窗口上。
         if let last = lastActiveModel,
-           !controllers.contains(where: { $0.model === last }), last !== mainModel {
+           !controllers.contains(where: { $0.model === last && $0.window != nil }) {
             lastActiveModel = nil
         }
     }
@@ -273,17 +278,12 @@ final class WindowManager: NSObject {
         // ⌘Q 时会被直接跳过，未保存的内容就此消失（自动保存只兜 3 秒前的状态）。
         var seen = Set<ObjectIdentifier>()
         var all: [DocumentModel] = controllers.compactMap { $0.window == nil ? nil : $0.model }
-        if let mainModel { all.append(mainModel) }
+        if let mainModel, controller(for: mainModel) != nil { all.append(mainModel) }
         var dirty: [DocumentModel] = []
         for model in all where seen.insert(ObjectIdentifier(model)).inserted {
             if model.isDirty { dirty.append(model) }
         }
         guard !dirty.isEmpty else { return true }
-        // 先问完全部，再统一兑现「不保存」。
-        // 以前是「问一个、commit 一个」：用户在第 3 篇上点取消，前两篇其实已经被按
-        // 「不保存」处理掉了（草稿也清了），可界面上只看到一次「取消」—— 那两篇的改动就此丢失。
-        // 现在取消时任何一篇都没有兑现，文档原样保持未保存。
-        // 同时记下当前选中的标签页，取消时还原，别让用户被切到别的文档上。
         var previousSelection: [(group: NSWindowTabGroup, selected: NSWindow)] = []
         func rememberSelection(of window: NSWindow) {
             guard let group = window.tabGroup, let selected = group.selectedWindow else { return }
@@ -293,9 +293,11 @@ final class WindowManager: NSObject {
         for model in dirty {
             guard let w = controllers.first(where: { $0.model === model })?.window else { continue }
             rememberSelection(of: w)
-            w.makeKeyAndOrderFront(nil)
         }
         for model in dirty {
+            if let w = controllers.first(where: { $0.model === model })?.window {
+                w.makeKeyAndOrderFront(nil)
+            }
             if !model.confirmDiscard() {
                 // 取消：把标签组还原成退出前的选中页，并且一篇都不兑现丢弃
                 for entry in previousSelection { entry.group.selectedWindow = entry.selected }
@@ -308,36 +310,45 @@ final class WindowManager: NSObject {
 
     // MARK: 撤销 / 重做（菜单入口）
 
-    /// 第一响应者自己的撤销栈：正文编辑器有独立 UndoManager，搜索框用的是窗口级的。
-    /// 必须问「当前第一响应者」，不能直接找 editor —— 否则在侧栏搜索框里按 ⌘Z，
-    /// 撤销掉的会是正文里刚敲的那句话。
-    private var keyUndoManager: UndoManager? {
-        // 搜索框 / 快速打开等 NSTextField 用的也是窗口级栈，但把正文编辑器排除掉，
-        // 否则在搜索框里按 ⌘Z 会去撤销正文。
-        if let tv = NSApp.keyWindow?.firstResponder as? EditorView.MarkTextView {
-            return tv.ownUndoManager
-        }
-        // NSTextView 是 NSText 的子类：先判编辑器再判搜索框，顺序不能反，
-        // 否则侧栏输入框的分支会把正文编辑器一起截走，撤销又回到窗口级栈。
-        if let field = NSApp.keyWindow?.firstResponder as? NSTextField {
-            return field.undoManager
-        }
-        return NSApp.keyWindow?.undoManager
-    }
-
-    /// 撤销/重做后把焦点还给编辑器：从菜单点进来时焦点可能掉到窗口上。
-    /// 但不能无条件抢焦点——在侧栏搜索框里按 ⌘Z 撤销搜索词时，
-    /// 焦点被夺回正文会让人以为「搜索框打不了字了」。
+    /// 撤销/重做路由：
+    /// 1) 焦点在正文编辑器时，仅在可编辑状态下操作其独立 UndoManager（阅读模式/只读文档绝不改正文）；
+    /// 2) 焦点在搜索框/查找栏等其他 NSText / NSTextField 时，操作其自身撤销栈且不抢焦点；
+    /// 3) 焦点在预览区/侧栏等非文本视图时，若当前文档窗口的正文可编辑，撤销正文并还回焦点；不可编辑则忽略。
     func performUndo() {
-        let first = NSApp.keyWindow?.firstResponder
-        keyUndoManager?.undo()
-        if !(first is NSText) { focusActiveEditor() }
+        performUndoOrRedo(redo: false)
     }
 
     func performRedo() {
-        let first = NSApp.keyWindow?.firstResponder
-        keyUndoManager?.redo()
-        if !(first is NSText) { focusActiveEditor() }
+        performUndoOrRedo(redo: true)
+    }
+
+    private func performUndoOrRedo(redo: Bool) {
+        let key = NSApp.keyWindow
+        let first = key?.firstResponder
+        func fire(_ manager: UndoManager?) {
+            if redo { manager?.redo() } else { manager?.undo() }
+        }
+        if let tv = first as? EditorView.MarkTextView {
+            guard tv.isEditable else { return }
+            fire(tv.ownUndoManager)
+            return
+        }
+        if let field = first as? NSTextField {
+            fire(field.undoManager)
+            return
+        }
+        if let text = first as? NSText {
+            fire(text.undoManager ?? key?.undoManager)
+            return
+        }
+        if let key, controller(for: key) != nil,
+           let tv = Self.findMarkTextView(in: key.contentView) {
+            guard tv.isEditable else { return }
+            fire(tv.ownUndoManager)
+            focusActiveEditor()
+            return
+        }
+        fire(key?.undoManager)
     }
 
     /// 查找 / 替换（⌘F / ⌥⌘F / ⌘G / ⇧⌘G）：NSTextView 自带 NSTextFinder，但动作必须
@@ -430,47 +441,47 @@ final class WindowManager: NSObject {
     }
 
     /// 关闭所有文档窗口（含未选中的标签页；标签页各自的 isVisible 可能为 false）。
-    /// 先统一确认未保存内容，再关窗：靠「关完看窗口还在不在」判断用户是否取消并不可靠。
+    /// 先统一确认未保存内容，再逐个关闭全部目标文档窗口。
     func closeAllWindows() {
         var targets: [NSWindow] = []
         var seen = Set<ObjectIdentifier>()
         func collect(_ window: NSWindow?) {
-            guard let window else { return }
+            guard let window, controller(for: window) != nil else { return }
             if seen.insert(ObjectIdentifier(window)).inserted { targets.append(window) }
             for tab in window.tabbedWindows ?? [] { collect(tab) }
         }
-        collect(NSApp.keyWindow)
+        for c in controllers { collect(c.window) }
         for window in NSApp.windows where window.tabbingIdentifier == WindowManager.tabID { collect(window) }
 
         var dirtyModels: [DocumentModel] = []
         var dirtySeen = Set<ObjectIdentifier>()
+        var previousSelection: [(group: NSWindowTabGroup, selected: NSWindow)] = []
+        func rememberSelection(of window: NSWindow) {
+            guard let group = window.tabGroup, let selected = group.selectedWindow else { return }
+            guard !previousSelection.contains(where: { $0.group === group }) else { return }
+            previousSelection.append((group, selected))
+        }
         for window in targets {
-            // 主场景窗口与自建窗口都会经 attach() 登记 controller，这里统一按窗口取模型
+            rememberSelection(of: window)
             guard let model = controller(for: window)?.model else { continue }
             guard model.isDirty, dirtySeen.insert(ObjectIdentifier(model)).inserted else { continue }
             dirtyModels.append(model)
         }
-        // 和 ⌘Q 一样先问完全部再兑现：以前是「问一个、放过一个」，
-        // 在第 3 个窗口点取消时，前两个窗口的「不保存」已经生效（草稿也清了），
-        // 但界面只显示了一次取消，用户以为什么都没丢。
         var asked: [DocumentModel] = []
         for model in dirtyModels {
             guard let w = controllers.first(where: { $0.model === model })?.window else { continue }
             w.makeKeyAndOrderFront(nil)
             asked.append(model)
             if !model.confirmDiscard() {
-                // 取消：已经点过「不保存」的那几篇不能就此兑现，保持原样（草稿还在）
+                for entry in previousSelection { entry.group.selectedWindow = entry.selected }
                 return
             }
         }
-        // 到这里所有窗口都同意关：兑现「不保存」，下面 performClose 触发的
-        // windowShouldClose 才会看到 isDirty == false、直接放行 ——
-        // 否则同一个窗口会连着弹两次确认框（第二次还是问同一句话）。
         for model in asked { model.commitDiscard() }
-        // 关掉主窗口时 AppKit 会连带关掉它标签组里的所有标签页，
-        // 再对已经关闭的窗口 performClose 是白跑一趟（还会把 windowShouldClose 再问一遍）。
-        for window in targets where window.isVisible || window.isMiniaturized {
-            window.performClose(nil)
+        // AppKit 中 performClose 只关闭单个标签页，且前面轮流置前确认后，未选中标签页的 isVisible 为 false；
+        // 这里必须对所有仍在册的目标文档窗口直接调用 close()，否则未选中标签页会留存且已丢失脏标记与草稿。
+        for window in targets where controller(for: window) != nil {
+            window.close()
         }
     }
 
@@ -519,6 +530,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         if let window = notification.object as? NSWindow {
             WindowManager.shared.windowClosed(window)
         }
+        originalDelegate?.windowWillClose?(notification)
     }
 
     /// 记下「最后一次真正在前台写作的文档」：⇧⌘P 面板、保存面板等成为关键窗口时，
@@ -528,6 +540,7 @@ final class WindowController: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         WindowManager.shared.noteActive(model: model)
         model.checkExternalChange()
+        originalDelegate?.windowDidBecomeKey?(notification)
     }
 
     override func responds(to aSelector: Selector!) -> Bool {
