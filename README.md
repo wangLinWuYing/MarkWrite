@@ -115,7 +115,7 @@ MW="./源码/app/dist/墨写.app/Contents/MacOS/MarkWrite"
 
 ## LocalSuite 原生效率生态
 
-墨写可完全独立使用，也可与同系列三款零依赖 macOS 原生工具通过 `markwrite://`、`DistributedNotificationCenter` 与脱敏字数快照自动联动：
+墨写属于零依赖、纯本地 macOS 效率四件套 [LocalSuite](https://wanglinwuying.github.io/LocalSuite/)（[总览仓库](https://github.com/wangLinWuYing/LocalSuite)），可完全独立使用，也可与同系列三款原生工具通过 `markwrite://`、`DistributedNotificationCenter` 与脱敏字数快照自动联动：
 
 | 应用 | 定位 | 与墨写的联动 |
 | --- | --- | --- |
