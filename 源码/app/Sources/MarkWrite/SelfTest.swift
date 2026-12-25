@@ -1422,6 +1422,24 @@ func runSelfTestAndExit() -> Never {
         let js = HTMLTemplate.runtimeJS
         report(js.contains("MW.leafAnchors"), "预览运行时：lineAtTop 使用叶级锚点防止列表/表格内反向跳回")
         report(js.contains("MW.whenImagesReady"), "预览运行时：导出前等待图片加载解码")
+
+        // 16) LocalSuite URL Scheme 与脱敏快照读写
+        let openCmd = MarkWriteURLCommand.parse(URL(string: "markwrite://open?path=/tmp/a.md&line=12")!)
+        report(openCmd == .open(path: "/tmp/a.md", line: 12), "markwrite://open 解析路径与行号")
+        let appendCmd = MarkWriteURLCommand.parse(URL(string: "markwrite://append?text=hello&source=ClipStack")!)
+        report(appendCmd == .append(text: "hello", file: nil, source: "ClipStack"), "markwrite://append 解析正文与来源")
+        let focusCmd = MarkWriteURLCommand.parse(URL(string: "markwrite://focus?enabled=1")!)
+        report(focusCmd == .focus(enabled: true), "markwrite://focus 解析开关状态")
+        let snapFile = FileManager.default.temporaryDirectory.appendingPathComponent("mw-suite-snap-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: snapFile) }
+        let sampleSnap = SuiteWritingSnapshot(
+            version: 1, updatedAt: "2026-12-25T12:00:00Z", today: "2026-12-25",
+            workspaceName: "潮汐邮局", activeDocumentName: "01.md",
+            todayWordsDelta: 520, activeDocumentWords: 2100, writingMinutes: 35
+        )
+        try? SuiteWritingSnapshot.write(sampleSnap, to: snapFile)
+        let decodedSnap = (try? Data(contentsOf: snapFile)).flatMap { try? JSONDecoder().decode(SuiteWritingSnapshot.self, from: $0) }
+        report(decodedSnap == sampleSnap, "脱敏写作快照序列化与反序列化一致")
     }
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")

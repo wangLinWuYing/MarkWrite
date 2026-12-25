@@ -96,4 +96,19 @@ enum Prefs {
         get { d.stringArray(forKey: "mw.recentFiles") ?? [] }
         set { d.set(Array(newValue.prefix(10)), forKey: "mw.recentFiles") }
     }
+
+    /// LocalSuite 生态联动：CalendarTodo 开启番茄钟时自动进入专注模式
+    static var suiteAutoFocus: Bool {
+        get { d.object(forKey: "mw.suiteAutoFocus") == nil ? true : d.bool(forKey: "mw.suiteAutoFocus") }
+        set { d.set(newValue, forKey: "mw.suiteAutoFocus") }
+    }
+
+    /// LocalSuite 生态联动：保存时输出不含正文的脱敏字数快照（widget-snapshot.json）
+    static var suiteSnapshotEnabled: Bool {
+        get { d.object(forKey: "mw.suiteSnapshotEnabled") == nil ? true : d.bool(forKey: "mw.suiteSnapshotEnabled") }
+        set {
+            d.set(newValue, forKey: "mw.suiteSnapshotEnabled")
+            if !newValue { SuiteWritingSnapshot.remove() }
+        }
+    }
 }

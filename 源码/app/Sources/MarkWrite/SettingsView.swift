@@ -17,6 +17,8 @@ struct SettingsView: View {
     // 用户想把行号关掉，只能去视图菜单逐个窗口点，而且下次新开窗口又回来了。
     @State private var lineNumbers: Bool = Prefs.lineNumbersDefault
     @State private var focusMode: Bool = Prefs.focusDefault
+    @State private var suiteAutoFocus: Bool = Prefs.suiteAutoFocus
+    @State private var suiteSnapshot: Bool = Prefs.suiteSnapshotEnabled
 
     /// 把字号偏好同步给所有已经开着的窗口 —— 设置窗口里的「默认字号」说的是
     /// 「以后新建的窗口」，可用户拖完滑杆、回到当前窗口却纹丝不动，
@@ -124,6 +126,25 @@ struct SettingsView: View {
                     }
                 ))
             }
+            Section("生态联动（LocalSuite）") {
+                Toggle("CalendarTodo 开启专注时自动进入专注模式", isOn: Binding(
+                    get: { suiteAutoFocus },
+                    set: {
+                        suiteAutoFocus = $0
+                        Prefs.suiteAutoFocus = $0
+                    }
+                ))
+                Toggle("保存时输出脱敏写作字数快照（不含正文）", isOn: Binding(
+                    get: { suiteSnapshot },
+                    set: {
+                        suiteSnapshot = $0
+                        Prefs.suiteSnapshotEnabled = $0
+                    }
+                ))
+                Text("已支持 markwrite://open 与 markwrite://append，可接收 ClipStack 素材及 CalendarTodo 周报。")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 480)
@@ -139,6 +160,8 @@ struct SettingsView: View {
             spellCheck = Prefs.spellCheckDefault
             lineNumbers = Prefs.lineNumbersDefault
             focusMode = Prefs.focusDefault
+            suiteAutoFocus = Prefs.suiteAutoFocus
+            suiteSnapshot = Prefs.suiteSnapshotEnabled
         }
     }
 }

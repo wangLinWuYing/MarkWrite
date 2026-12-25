@@ -24,7 +24,15 @@ struct MarkWriteApp: App {
         Window("墨写 MarkWrite", id: "main") {
             ContentView(model: mainModel)
                 .onAppear { WindowManager.shared.registerMainModel(mainModel) }
+                .onOpenURL { url in
+                    if url.scheme?.lowercased() == "markwrite" {
+                        _ = SuiteCoordinator.shared.handleURL(url)
+                    } else if url.isFileURL {
+                        appDelegate.application(NSApp, open: [url])
+                    }
+                }
         }
+        .handlesExternalEvents(matching: Set(["markwrite", "open", "append", "focus"]))
         .defaultSize(width: 1180, height: 760)
         .commands {
             MarkWriteCommands()
@@ -39,17 +47,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        installURLEventHandler()
         DispatchQueue.global(qos: .utility).async { _ = MwAssets.shared }
         applyLaunchArguments(retriesLeft: 60)
         ThemeCenter.shared.apply()
+        SuiteCoordinator.shared.startObserving()
         ScreenshotMode.maybeSchedule()
         AppSelfCheck.maybeRun()
         if !CommandLine.arguments.contains("--apptest") { promptRecoveryIfAny() }
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        installURLEventHandler()
         if CommandLine.arguments.contains("--apptest") {
             print("MW: applicationWillFinishLaunching")
+        }
+    }
+
+    private func installURLEventHandler() {
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleGetURLEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
+    }
+
+    @objc private func handleGetURLEvent(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
+        guard let raw = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+              let url = URL(string: raw) else { return }
+        if url.scheme?.lowercased() == "markwrite" {
+            _ = SuiteCoordinator.shared.handleURL(url)
+        } else if url.isFileURL {
+            application(NSApp, open: [url])
         }
     }
 
@@ -63,9 +93,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
-    /// 访达「打开方式」/ 双击 .md：Info.plist 声明了文档类型，但没有这个回调就只会开个空窗口
+    /// 访达「打开方式」/ 双击 .md / markwrite:// 协议联动
     func application(_ application: NSApplication, open urls: [URL]) {
-        let files = urls.filter { $0.isFileURL }
+        var files: [URL] = []
+        for url in urls {
+            if url.scheme?.lowercased() == "markwrite" {
+                _ = SuiteCoordinator.shared.handleURL(url)
+            } else if url.isFileURL {
+                files.append(url)
+            }
+        }
         guard !files.isEmpty else { return }
         openFilesFromFinder(files, retriesLeft: 40)
     }
@@ -257,6 +294,7 @@ struct MarkWriteCommands: Commands {
             Divider()
             Button("复制为 HTML") { activeModel?.copyHTMLToClipboard() }
                 .keyboardShortcut("c", modifiers: [.command, .option])
+            Button("收藏选中内容到 ClipStack 短语") { SuiteCoordinator.sendSelectionToClipStack() }
         }
         // 关窗 / 关闭全部：replacing: .saveItem 会把系统自带的「关闭 ⌘W」整组换掉，
         // 不补回来就只剩标题栏那个红点可点，⌘W 完全没反应。

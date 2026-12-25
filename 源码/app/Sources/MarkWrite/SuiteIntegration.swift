@@ -1,0 +1,356 @@
+import AppKit
+import Foundation
+
+// MARK: - LocalSuite 跨应用协议实现（markwrite:// + 脱敏写作快照 + 专注联动）
+
+enum MarkWriteURLCommand: Equatable {
+    case open(path: String, line: Int?)
+    case append(text: String, file: String?, source: String?)
+    case focus(enabled: Bool?)
+
+    static func parse(_ url: URL) -> MarkWriteURLCommand? {
+        guard url.scheme?.lowercased() == "markwrite" else { return nil }
+        let host = (url.host ?? "").lowercased()
+        let pathSegment = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let action = host.isEmpty ? pathSegment : host
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let query = Dictionary(
+            uniqueKeysWithValues: (components?.queryItems ?? []).compactMap { item -> (String, String)? in
+                guard let value = item.value else { return nil }
+                return (item.name.lowercased(), value)
+            }
+        )
+
+        switch action {
+        case "open":
+            guard let rawPath = query["path"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else { return nil }
+            let expanded = (rawPath as NSString).expandingTildeInPath
+            let line = query["line"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
+            return .open(path: expanded, line: line)
+        case "append":
+            guard let rawText = query["text"], !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            let file = query["file"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expandedFile = (file?.isEmpty == false) ? (file! as NSString).expandingTildeInPath : nil
+            let source = query["source"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .append(text: rawText, file: expandedFile, source: (source?.isEmpty == false) ? source : nil)
+        case "focus":
+            let raw = query["enabled"]?.lowercased()
+            let enabled: Bool?
+            if raw == "1" || raw == "true" || raw == "on" {
+                enabled = true
+            } else if raw == "0" || raw == "false" || raw == "off" {
+                enabled = false
+            } else {
+                enabled = nil
+            }
+            return .focus(enabled: enabled)
+        default:
+            return nil
+        }
+    }
+}
+
+/// 脱敏只读写作快照（0o600），绝不包含任何稿件正文。
+struct SuiteWritingSnapshot: Codable, Equatable {
+    let version: Int
+    let updatedAt: String
+    let today: String
+    let workspaceName: String
+    let activeDocumentName: String
+    let todayWordsDelta: Int
+    let activeDocumentWords: Int
+    let writingMinutes: Int
+
+    static var defaultURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("墨写/widget-snapshot.json")
+    }
+
+    static func write(_ snapshot: SuiteWritingSnapshot, to url: URL = defaultURL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(snapshot)
+        try data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    static func remove(at url: URL = defaultURL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
+final class SuiteCoordinator {
+    static let shared = SuiteCoordinator()
+
+    enum EventName {
+        static let focusStarted = Notification.Name("com.wanglinwuying.suite.focus.started")
+        static let focusEnded = Notification.Name("com.wanglinwuying.suite.focus.ended")
+        static let writingMilestone = Notification.Name("com.wanglinwuying.suite.writing.milestone")
+    }
+
+    private var observers: [NSObjectProtocol] = []
+    private var focusEnabledBySuite = false
+    private var lastReportedDay: String = ""
+    private var todayAccumulatedDelta: Int = 0
+    private var lastSessionDeltaByDoc: [UUID: Int] = [:]
+
+    private init() {}
+
+    func startObserving() {
+        guard observers.isEmpty else { return }
+        let dnc = DistributedNotificationCenter.default()
+        let startObs = dnc.addObserver(forName: EventName.focusStarted, object: nil, queue: .main) { [weak self] _ in
+            guard let self, Prefs.suiteAutoFocus else { return }
+            guard let model = WindowManager.shared.activeModel else { return }
+            if !model.focusMode {
+                model.focusMode = true
+                self.focusEnabledBySuite = true
+            }
+        }
+        let endObs = dnc.addObserver(forName: EventName.focusEnded, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.focusEnabledBySuite else { return }
+            self.focusEnabledBySuite = false
+            WindowManager.shared.activeModel?.focusMode = false
+        }
+        observers = [startObs, endObs]
+    }
+
+    private var lastHandledURL: (url: String, at: Date)?
+
+    func handleURL(_ url: URL) -> Bool {
+        guard let command = MarkWriteURLCommand.parse(url) else { return false }
+        let now = Date()
+        if let prev = lastHandledURL, prev.url == url.absoluteString,
+           now.timeIntervalSince(prev.at) < 0.35 {
+            return true
+        }
+        lastHandledURL = (url.absoluteString, now)
+        DispatchQueue.main.async {
+            self.execute(command, retriesLeft: 40)
+        }
+        return true
+    }
+
+    private func bringWindowToFront(for model: DocumentModel) {
+        NSApp.activate(ignoringOtherApps: true)
+        if let win = WindowManager.shared.controller(for: model)?.window {
+            win.makeKeyAndOrderFront(nil)
+        } else {
+            NSApp.windows.first(where: { $0.canBecomeKey })?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func openOrFocusFile(_ fileURL: URL, reloadIfOpen: Bool, fallbackModel model: DocumentModel) -> DocumentModel {
+        if let existing = WindowManager.shared.controllers.first(where: { DocumentModel.sameFile($0.model.fileURL, fileURL) }) {
+            if reloadIfOpen {
+                _ = existing.model.load(fileURL)
+            } else {
+                existing.model.checkExternalChange()
+            }
+            bringWindowToFront(for: existing.model)
+            return existing.model
+        }
+        if model.fileURL == nil && !model.isDirty {
+            _ = model.load(fileURL)
+            bringWindowToFront(for: model)
+            return model
+        }
+        let opened = WindowManager.shared.openNewWindow(load: fileURL)
+        bringWindowToFront(for: opened)
+        return opened
+    }
+
+    private func execute(_ command: MarkWriteURLCommand, retriesLeft: Int) {
+        guard let model = WindowManager.shared.activeModel else {
+            if retriesLeft > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    self.execute(command, retriesLeft: retriesLeft - 1)
+                }
+            }
+            return
+        }
+
+        switch command {
+        case .open(let path, let line):
+            let fileURL = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+            let targetModel = openOrFocusFile(fileURL, reloadIfOpen: false, fallbackModel: model)
+            if let line {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    NotificationCenter.default.post(
+                        name: .mwScrollEditorToLine,
+                        object: targetModel,
+                        userInfo: ["line": line]
+                    )
+                }
+            }
+
+        case .append(let text, let file, let source):
+            let targetURL = resolveInboxURL(explicitPath: file, model: model)
+            let formatted = Self.formatInboxBlock(text: text, source: source)
+            do {
+                try Self.appendText(formatted, to: targetURL)
+                let targetModel = openOrFocusFile(targetURL, reloadIfOpen: true, fallbackModel: model)
+                let lastLine = max(1, targetModel.text.components(separatedBy: .newlines).count)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    NotificationCenter.default.post(
+                        name: .mwScrollEditorToLine,
+                        object: targetModel,
+                        userInfo: ["line": lastLine]
+                    )
+                }
+            } catch {
+                NSLog("[MarkWrite] suite append failed: \(error.localizedDescription)")
+            }
+
+        case .focus(let enabled):
+            if let enabled {
+                model.focusMode = enabled
+            } else {
+                model.focusMode.toggle()
+            }
+        }
+    }
+
+    private func resolveInboxURL(explicitPath: String?, model: DocumentModel) -> URL {
+        if let explicitPath, !explicitPath.isEmpty {
+            return URL(fileURLWithPath: explicitPath)
+        }
+        if let ws = model.workspaceURL {
+            return ws.appendingPathComponent("素材收集.md")
+        }
+        if let docDir = model.fileURL?.deletingLastPathComponent() {
+            return docDir.appendingPathComponent("素材收集.md")
+        }
+        if let savedWS = Prefs.workspacePath, !savedWS.isEmpty {
+            return URL(fileURLWithPath: savedWS, isDirectory: true).appendingPathComponent("素材收集.md")
+        }
+        let fallback = (("~/Documents/MarkWrite") as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: fallback, isDirectory: true).appendingPathComponent("素材收集.md")
+    }
+
+    static func formatInboxBlock(text: String, source: String?, date: Date = Date()) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        let stamp = df.string(from: date)
+        let srcLabel = (source?.isEmpty == false) ? " · 来源：\(source!)" : ""
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\n\n---\n\n> 摘录于 \(stamp)\(srcLabel)\n\n\(trimmed)\n"
+    }
+
+    static func appendText(_ block: String, to fileURL: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: fileURL.path) {
+            let existing = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+            let combined = existing.isEmpty ? "# 素材收集\n" + block : existing + block
+            try combined.write(to: fileURL, atomically: true, encoding: .utf8)
+        } else {
+            let initial = "# 素材收集\n" + block
+            try initial.write(to: fileURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// 文档保存时刷新脱敏只读快照，并在有净增字数时广播写作里程碑（不含任何正文）。
+    func recordSave(model: DocumentModel, now: Date = Date()) {
+        let dayKey = Self.dayKey(for: now)
+        if lastReportedDay != dayKey {
+            lastReportedDay = dayKey
+            todayAccumulatedDelta = 0
+            lastSessionDeltaByDoc.removeAll()
+        }
+
+        let prev = lastSessionDeltaByDoc[model.instanceID] ?? 0
+        let incremental = max(0, model.sessionDeltaWords - prev)
+        lastSessionDeltaByDoc[model.instanceID] = max(prev, model.sessionDeltaWords)
+        todayAccumulatedDelta += incremental
+
+        let workspaceName = model.workspaceURL?.lastPathComponent
+            ?? model.fileURL?.deletingLastPathComponent().lastPathComponent
+            ?? "墨写"
+
+        if Prefs.suiteSnapshotEnabled {
+            let snap = SuiteWritingSnapshot(
+                version: 1,
+                updatedAt: Self.iso8601(for: now),
+                today: dayKey,
+                workspaceName: workspaceName,
+                activeDocumentName: model.displayName,
+                todayWordsDelta: todayAccumulatedDelta,
+                activeDocumentWords: model.cachedWordCount,
+                writingMinutes: model.writingMinutes
+            )
+            try? SuiteWritingSnapshot.write(snap)
+        }
+
+        if incremental >= 50 {
+            DistributedNotificationCenter.default().postNotificationName(
+                EventName.writingMilestone,
+                object: nil,
+                userInfo: [
+                    "project": workspaceName,
+                    "wordsDelta": incremental,
+                    "totalWords": model.cachedWordCount,
+                    "minutes": max(1, model.writingMinutes),
+                    "source": "MarkWrite",
+                ],
+                deliverImmediately: true
+            )
+        }
+    }
+
+    /// 将当前编辑器选中文本一键收藏为 ClipStack 常用短语。
+    static func sendSelectionToClipStack() {
+        guard let window = NSApp.keyWindow,
+              let tv = WindowManager.findTextView(in: window.contentView) else {
+            NSSound.beep()
+            return
+        }
+        let range = tv.selectedRange()
+        guard range.length > 0 else {
+            NSSound.beep()
+            return
+        }
+        let selected = (tv.string as NSString).substring(with: range)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selected.isEmpty else { return }
+        let group = WindowManager.shared.activeModel?.workspaceURL?.lastPathComponent ?? "墨写"
+        var comps = URLComponents()
+        comps.scheme = "clipstack"
+        comps.host = "save-snippet"
+        comps.queryItems = [
+            URLQueryItem(name: "text", value: String(selected.prefix(4000))),
+            URLQueryItem(name: "group", value: group),
+        ]
+        if let url = comps.url {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func isSchemeInstalled(_ scheme: String) -> Bool {
+        guard let url = URL(string: "\(scheme)://") else { return false }
+        return NSWorkspace.shared.urlForApplication(toOpen: url) != nil
+    }
+
+    private static func dayKey(for date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: date)
+    }
+
+    private static func iso8601(for date: Date) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: date)
+    }
+}

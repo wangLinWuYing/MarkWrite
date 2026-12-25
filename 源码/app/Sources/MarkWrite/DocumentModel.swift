@@ -1330,6 +1330,7 @@ final class DocumentModel: ObservableObject, Identifiable {
             refreshSidebar()
             clearAutosave()
             WindowManager.shared.refreshTitle(for: self)
+            SuiteCoordinator.shared.recordSave(model: self)
             return true
         } catch {
             presentError("保存失败", error.localizedDescription)
