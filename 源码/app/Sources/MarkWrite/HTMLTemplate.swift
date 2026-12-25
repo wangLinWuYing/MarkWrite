@@ -1,0 +1,602 @@
+import Foundation
+
+// MARK: - 离线资源加载（KaTeX / Mermaid，来自 app Resources/mw-assets；缺失时优雅降级）
+
+enum MwAssets {
+    struct Assets {
+        var katexCSS: String?
+        var katexJS: String?
+        var mermaidJS: String?
+        var available: Bool { katexCSS != nil || katexJS != nil || mermaidJS != nil }
+    }
+
+    static let shared: Assets = load()
+
+    private static func load() -> Assets {
+        var candidates: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            candidates.append(res.appendingPathComponent("mw-assets", isDirectory: true))
+        }
+        candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/mw-assets", isDirectory: true))
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        candidates.append(exe.deletingLastPathComponent().appendingPathComponent("mw-assets", isDirectory: true))
+
+        for dir in candidates {
+            let css = read(dir.appendingPathComponent("katex.inlined.css"))
+            let kjs = read(dir.appendingPathComponent("katex.min.js"))
+            let mjs = read(dir.appendingPathComponent("mermaid.min.js"))
+            if css != nil || kjs != nil || mjs != nil {
+                return Assets(
+                    katexCSS: css,
+                    katexJS: kjs.map(sanitizeScript),
+                    mermaidJS: mjs.map(sanitizeScript)
+                )
+            }
+        }
+        return Assets(katexCSS: nil, katexJS: nil, mermaidJS: nil)
+    }
+
+    private static func read(_ url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// 内联到 <script> 前的安全处理：避免源码中的 "</script" 提前终止脚本块
+    private static func sanitizeScript(_ s: String) -> String {
+        s.replacingOccurrences(of: "</script", with: "<\\/script")
+    }
+}
+
+// MARK: - 预览壳与导出模板（共享同一套阅读样式）
+
+enum HTMLTemplate {
+
+    /// 独立导出：完整、自包含的 HTML 文档（无脚本；公式与图表已由导出流水线处理为静态结果）
+    static func exportDocument(title: String, body: String) -> String {
+        var style = css
+        if let katexCSS = MwAssets.shared.katexCSS {
+            style += "\n" + katexCSS
+        }
+        return wrapPage(title: title, body: body, style: style, scripts: "")
+    }
+
+    /// 预览壳：空页面 + 内联运行时（含 KaTeX / Mermaid 资源），渲染结果通过 __mw.render 注入
+    static func previewShell() -> String {
+        var style = css
+        if let katexCSS = MwAssets.shared.katexCSS {
+            style += "\n" + katexCSS
+        }
+        var scripts = ""
+        if let katexJS = MwAssets.shared.katexJS {
+            scripts += "<script>\n\(katexJS)\n</script>\n"
+        }
+        if let mermaidJS = MwAssets.shared.mermaidJS {
+            scripts += "<script>\n\(mermaidJS)\n</script>\n"
+        }
+        scripts += "<script>\n" + runtimeJS + "\n</script>"
+        return wrapPage(title: "预览", body: "", style: style, scripts: scripts, bodyClass: "mw-preview")
+    }
+
+    private static func wrapPage(title: String, body: String, style: String, scripts: String,
+                                 bodyClass: String = "") -> String {
+        let safeTitle = MarkdownRenderer.escapeHTML(title)
+        // 预览壳要带 mw-preview 类：空文档的占位提示只在预览里出现，导出件里不能印出来
+        let classAttr = bodyClass.isEmpty ? "" : " class=\"\(bodyClass)\""
+        return """
+        <!DOCTYPE html>
+        <html lang="zh-CN">
+        <head>
+        <meta charset="utf-8">
+        <meta name="color-scheme" content="light dark">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>\(safeTitle)</title>
+        <style>
+        \(style)
+        </style>
+        </head>
+        <body\(classAttr)>
+        <main id="content" class="markdown-body">\(body)</main>
+        \(scripts)
+        </body>
+        </html>
+        """
+    }
+
+    // MARK: 运行时（渲染后处理：KaTeX / Mermaid；滚动同步；导出序列化）
+
+    static let runtimeJS = #"""
+    (function () {
+      'use strict';
+      var MW = {
+        SYNC: true,
+        _suppress: false,
+        _suppressTimer: null,
+        _lastLine: -1,
+        _mermaidReady: false,
+        _theme: 'auto',
+        _lastHTML: null
+      };
+
+      MW.postprocess = function () {
+        return new Promise(function (resolve) {
+          try {
+            if (window.katex) {
+              var mathNodes = document.querySelectorAll('#content .mw-math, #content .mw-math-block');
+              for (var i = 0; i < mathNodes.length; i++) {
+                var node = mathNodes[i];
+                var tex = node.getAttribute('data-tex') || '';
+                var display = node.classList.contains('mw-math-display') || node.classList.contains('mw-math-block');
+                try {
+                  katex.render(tex, node, { displayMode: display, throwOnError: false });
+                } catch (err) { }
+              }
+            }
+          } catch (err) { }
+          var diagrams = document.querySelectorAll('#content .mermaid');
+          if (window.mermaid && diagrams.length > 0) {
+            try {
+              if (typeof mermaid.initialize === 'function' && !MW._mermaidReady) {
+                mermaid.initialize({
+                  startOnLoad: false,
+                  securityLevel: 'strict',
+                  theme: MW._theme === 'dark' ? 'dark' : (MW._theme === 'light' ? 'default' : ((window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'default'))
+                });
+                MW._mermaidReady = true;
+              }
+              var arr = Array.prototype.slice.call(diagrams);
+              var p = null;
+              if (typeof mermaid.run === 'function') {
+                p = mermaid.run({ nodes: arr, suppressErrors: true });
+              } else if (typeof mermaid.init === 'function') {
+                p = mermaid.init(undefined, arr);
+              }
+              if (p && typeof p.then === 'function') {
+                p.then(function () { resolve(); }, function () { resolve(); });
+                return;
+              }
+            } catch (err) { }
+          }
+          resolve();
+        });
+      };
+
+      MW.blockFor = function (line) {
+        var anchors = MW.anchors();
+        if (anchors.length === 0) return null;
+        // 锚点按源码行号升序排列：二分找「最后一个 line <= 目标」的块。
+        // 以前每次滚动事件都 querySelectorAll + 逐个 parseInt 线性扫一遍，
+        // 长文（几千个段落/列表项）里拖动滚动条会明显掉帧。
+        var lo = 0, hi = anchors.length - 1, best = -1;
+        while (lo <= hi) {
+          var mid = (lo + hi) >> 1;
+          if (anchors[mid].line <= line) { best = mid; lo = mid + 1; } else { hi = mid - 1; }
+        }
+        if (best < 0) return anchors[0].el;
+        return anchors[best].el;
+      };
+
+      // 锚点缓存：渲染后重建一次，滚动时只做二分 / 几何查询
+      MW._anchors = null;
+      MW.anchors = function () {
+        if (MW._anchors) return MW._anchors;
+        var nodes = document.querySelectorAll('#content [data-src-line]');
+        var list = [];
+        for (var i = 0; i < nodes.length; i++) {
+          var l = parseInt(nodes[i].getAttribute('data-src-line'), 10);
+          if (!isNaN(l)) list.push({ line: l, el: nodes[i] });
+        }
+        list.sort(function (a, b) { return a.line - b.line; });
+        MW._anchors = list;
+        return list;
+      };
+
+      MW.scrollToLine = function (line) {
+        if (!MW.SYNC) return;
+        var el = MW.blockFor(line);
+        if (!el) return;
+        MW._lastLine = line;
+        MW.suppressScroll(150);
+        var top = el.getBoundingClientRect().top + window.scrollY - 10;
+        window.scrollTo(0, Math.max(0, top));
+      };
+
+      MW.lineAtTop = function () {
+        var anchors = MW.anchors();
+        var probe = 12;
+        // 出现在视口顶部的块必定是连续的几段：从中间二分找到第一个 bottom > probe 的锚点起点，
+        // 再往回退一点兜住高度为 0 的块（例如空的 <p>）。
+        var lo = 0, hi = anchors.length - 1, found = -1;
+        while (lo <= hi) {
+          var mid = (lo + hi) >> 1;
+          var r = anchors[mid].el.getBoundingClientRect();
+          if (r.bottom > probe) { found = mid; hi = mid - 1; } else { lo = mid + 1; }
+        }
+        if (found < 0) return anchors.length ? anchors[anchors.length - 1].line : -1;
+        // 往回收：同一源码行可能对应多个块（列表项、引用内段落），取最靠前的那个
+        var i = found;
+        while (i > 0 && anchors[i - 1].el.getBoundingClientRect().bottom > probe &&
+               anchors[i - 1].line === anchors[found].line) { i -= 1; }
+        return anchors[i].line;
+      };
+
+      MW.onScroll = function () {
+        if (!MW.SYNC || MW._suppress) return;
+        var line = MW.lineAtTop();
+        if (line < 0 || line === MW._lastLine) return;
+        MW._lastLine = line;
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mwSync) {
+            window.webkit.messageHandlers.mwSync.postMessage({ line: line });
+          }
+        } catch (err) { }
+      };
+
+      MW.copyText = function (text) {
+        var ok = false;
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand('copy');
+          ta.remove();
+        } catch (err) { ok = false; }
+        return ok;
+      };
+
+      MW.enhance = function () {
+        try {
+          var pres = document.querySelectorAll('#content pre');
+          for (var i = 0; i < pres.length; i++) {
+            var pre = pres[i];
+            if (pre.querySelector('.mw-copy')) continue;
+            pre.style.position = 'relative';
+            var btn = document.createElement('button');
+            btn.className = 'mw-copy';
+            btn.type = 'button';
+            btn.textContent = '复制';
+            btn.addEventListener('click', function (ev) {
+              ev.stopPropagation();
+              var preEl = ev.target.closest('pre');
+              var codeEl = preEl ? preEl.querySelector('code') : null;
+              // textContent / innerText 都会把按钮自己的「复制」算进代码：克隆一份、摘掉按钮再取文本
+              var text = '';
+              if (codeEl) {
+                text = codeEl.textContent || '';
+              } else if (preEl) {
+                var clone = preEl.cloneNode(true);
+                var btnInClone = clone.querySelector('.mw-copy');
+                if (btnInClone) btnInClone.remove();
+                text = clone.textContent || '';
+              }
+              var ok = MW.copyText(text || '');
+              ev.target.textContent = ok ? '已复制' : '复制失败';
+              setTimeout(function () { ev.target.textContent = '复制'; }, 1200);
+            });
+            pre.appendChild(btn);
+          }
+        } catch (err) { }
+        try {
+          // 正文里的链接：<a href> 分三种，只有中间那种以前是完全没反应的。
+          //   • `https://…` → navigationDelegate 送给系统浏览器；
+          //   • `#小节`   → 页内跳转（标题现在有 id 了）；
+          //   • `第二章.md` / `图/流程.png` / `../附录.md` → 相对路径。WebKit 拿
+          //     about:blank 当基址，解析出来什么都不是，navigationDelegate 又只认
+          //     带协议的 URL，于是点下去既不跳转也不报错 —— 章与章之间的链接全废。
+          //     这类 href 原样交给原生侧：按当前文档目录解析，能在墨写里打开就打开，
+          //     是图片 / PDF 就交给系统。
+          var links = document.querySelectorAll('#content a[href]');
+          for (var k = 0; k < links.length; k++) {
+            if (links[k].dataset.mwLink) continue;
+            links[k].dataset.mwLink = '1';
+            links[k].addEventListener('click', function (ev) {
+              // 链接已经自己占用了这次点击，别再让正文的「点哪跳哪」把光标拽走
+              ev.stopPropagation();
+              var href = (this.getAttribute('href') || '').trim();
+              if (!href) return;
+              // 页内锚点与带协议的一律交给 navigationDelegate（它知道该怎么开）。
+              // 只有「没有协议」的相对路径才需要回到原生侧解析。
+              if (href.charAt(0) === '#' || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) return;
+              ev.preventDefault();
+              try {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mwSync) {
+                  window.webkit.messageHandlers.mwSync.postMessage({ linkHref: href });
+                }
+              } catch (err) { }
+            });
+          }
+        } catch (err) { }
+        try {
+          var imgs = document.querySelectorAll('#content img');
+          for (var j = 0; j < imgs.length; j++) {
+            if (imgs[j].dataset.mwLightbox) continue;
+            imgs[j].dataset.mwLightbox = '1';
+            imgs[j].style.cursor = 'zoom-in';
+            imgs[j].addEventListener('click', function (ev) {
+              // 图片外面还套着链接（`[![封面](cover.png)](第一章.md)` 这种写法很常见）：
+              // 这次点击的意思是要跳转，不是要放大，交给 <a> 上的监听处理。
+              if (ev.target.closest && ev.target.closest('a')) return;
+              // 必须挡住冒泡：正文上挂着一个「点到哪一块就把编辑器跳到哪一行」的监听，
+              // 复制按钮早就做了这件事，图片没有 —— 点开大图的同时编辑器光标和滚动位置
+              // 一起被拽到图片所在的段落，关掉蒙层还停在那儿，像是「看一眼图稿子就跑了」。
+              ev.stopPropagation();
+              var overlay = document.createElement('div');
+              overlay.className = 'mw-lightbox';
+              var big = document.createElement('img');
+              big.src = ev.target.src;
+              overlay.appendChild(big);
+              overlay.addEventListener('click', function () { overlay.remove(); });
+              document.body.appendChild(overlay);
+            });
+          }
+        } catch (err) { }
+      };
+
+      // 在接下来的 ms 毫秒里把「滚动」当成程序自己造成的，不要回传给编辑器。
+      // 计时器是共享的一个：后一次设置必须覆盖前一次的剩余时间，否则先设的短计时器
+      // 会提前把 _suppress 关掉（渲染后的滚动恢复正好落在这个空档里）。
+      MW.suppressScroll = function (ms) {
+        MW._suppress = true;
+        if (MW._suppressTimer) clearTimeout(MW._suppressTimer);
+        MW._suppressTimer = setTimeout(function () { MW._suppress = false; }, ms);
+      };
+
+      MW.render = function (html) {
+        var el = document.getElementById('content');
+        if (!el) return;
+        MW._lastHTML = html;
+        // 用「可滚动高度」做比例：除以 scrollHeight 会在长文/短文之间整体漂移
+        var max = document.documentElement.scrollHeight - window.innerHeight;
+        var ratio = (max > 8) ? (window.scrollY / max) : 0;
+        MW.suppressScroll(180);
+        el.innerHTML = html;
+        // 内容换了，滚动锚点表必须整张作废（否则二分拿到的是上一版 DOM 的节点）
+        MW._anchors = null;
+        MW.enhance();
+        MW.postprocess().then(function () {
+          // Mermaid / KaTeX 把节点换成新内容后锚点元素还在原位，但尺寸变了，重新取一次更稳
+          MW._anchors = null;
+          var max2 = document.documentElement.scrollHeight - window.innerHeight;
+          if (max2 > 8) {
+            // 这一步也是程序滚动：postprocess 可能拖到几百毫秒（图表多的时候更久），
+            // 上面那 180ms 早过期了。不重新压一次，滚动事件会被当成用户操作回传，
+            // 编辑器随之跳到「视口顶部那一行」—— 打字时预览每刷新一次，正文就往下窜一段。
+            MW.suppressScroll(200);
+            window.scrollTo(0, Math.min(max2, Math.max(0, ratio * max2)));
+          }
+        }, function () { });
+      };
+
+      MW.setZoom = function (z) {
+        document.documentElement.style.setProperty('--mw-zoom', z);
+      };
+
+      MW.setSync = function (on) {
+        MW.SYNC = !!on;
+      };
+
+      MW.setTheme = function (t) {
+        var next = t || 'auto';
+        var changed = next !== MW._theme;
+        MW._theme = next;
+        document.body.setAttribute('data-mw-theme', MW._theme);
+        // 只有页面里真有图表时才重渲染：以前 window.mermaid 存在就整篇重排，
+        // 切一次深浅色，每个窗口都全文重建 + KaTeX 重排一遍，几万字的稿子会明显顿一下。
+        if (changed && MW._lastHTML && window.mermaid &&
+            document.querySelector('#content .mermaid')) {
+          // Mermaid 已渲染的图不会自动换肤：整体重渲染一次
+          MW._mermaidReady = false;
+          MW.render(MW._lastHTML);
+        }
+      };
+
+      // 公式排版完成要等 KaTeX 的字体真的 ready：字体晚到时公式宽度会变，
+      // 导出 PDF 会按旧宽度排版，出现公式溢出或被截断。
+      MW.whenMathReady = function () {
+        try {
+          if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+            return document.fonts.ready;
+          }
+        } catch (err) { }
+        return Promise.resolve();
+      };
+
+      // 「渲染完了」与「渲染结果非空」必须分开记：以前只看结果是否为空串，
+      // 空文档（或只剩 front matter 的文档）正文本来就是空的，轮询会一直等到超时，
+      // 用户点一次导出要干等半分钟，还收到一句不成立的「渲染超时」。
+      MW.renderForExport = function (html) {
+        window.__mwExportResult = null;
+        window.__mwExportDone = false;
+        var el = document.getElementById('content');
+        if (!el) { window.__mwExportDone = true; window.__mwExportResult = ''; return; }
+        el.innerHTML = html;
+        MW.postprocess().then(function () {
+          return MW.whenMathReady();
+        }).then(function () {
+          window.__mwExportDone = true;
+          window.__mwExportResult = el.innerHTML;
+        }, function () {
+          window.__mwExportDone = true;
+          window.__mwExportResult = el.innerHTML;
+        });
+      };
+
+      MW.exportBody = function () {
+        var el = document.getElementById('content');
+        return el ? el.innerHTML : '';
+      };
+
+      window.__mw = MW;
+      window.addEventListener('scroll', function () { MW.onScroll(); }, { passive: true });
+      var contentEl = document.getElementById('content');
+      if (contentEl) {
+        contentEl.addEventListener('click', function (e) {
+          var el = e.target;
+          while (el && el !== document.body) {
+            if (el.getAttribute && el.getAttribute('data-src-line')) {
+              try {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mwSync) {
+                  window.webkit.messageHandlers.mwSync.postMessage({ clickLine: parseInt(el.getAttribute('data-src-line'), 10) });
+                }
+              } catch (err) { }
+              return;
+            }
+            el = el.parentElement;
+          }
+        });
+      }
+    })();
+    """#
+
+    // MARK: 样式（浅色/深色自动切换）
+
+    static let css = """
+    :root {
+      --mw-zoom: 1;
+      --mw-bg: #ffffff;
+      --mw-fg: #1f2328;
+      --mw-muted: #59636e;
+      --mw-border: #d1d9e0;
+      --mw-soft: #f6f8fa;
+      --mw-link: #0969da;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --mw-bg: #0d1117;
+        --mw-fg: #e6edf3;
+        --mw-muted: #9198a1;
+        --mw-border: #3d444d;
+        --mw-soft: #151b23;
+        --mw-link: #4493f8;
+      }
+    }
+    /* 主题强制覆盖（跟随系统时不设置，走上面的媒体查询） */
+    body[data-mw-theme="dark"] {
+      --mw-bg: #0d1117;
+      --mw-fg: #e6edf3;
+      --mw-muted: #9198a1;
+      --mw-border: #3d444d;
+      --mw-soft: #151b23;
+      --mw-link: #4493f8;
+    }
+    body[data-mw-theme="light"] {
+      --mw-bg: #ffffff;
+      --mw-fg: #1f2328;
+      --mw-muted: #59636e;
+      --mw-border: #d1d9e0;
+      --mw-soft: #f6f8fa;
+      --mw-link: #0969da;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      background: var(--mw-bg);
+      color: var(--mw-fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif;
+      font-size: calc(15px * var(--mw-zoom));
+      line-height: 1.75;
+      overflow-wrap: break-word;
+    }
+    .markdown-body { max-width: 820px; margin: 0 auto; padding: 28px 34px 88px; }
+    .markdown-body > :first-child { margin-top: 0; }
+    h1, h2, h3, h4, h5, h6 { margin: 1.6em 0 0.6em; line-height: 1.35; font-weight: 600; }
+    h1 { font-size: 1.9em; padding-bottom: 0.3em; border-bottom: 1px solid var(--mw-border); }
+    h2 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--mw-border); }
+    h3 { font-size: 1.25em; }
+    h4 { font-size: 1.1em; }
+    h5 { font-size: 1em; }
+    h6 { font-size: 0.95em; color: var(--mw-muted); }
+    p { margin: 0.8em 0; }
+    a { color: var(--mw-link); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    strong { font-weight: 650; }
+    del { color: var(--mw-muted); }
+    blockquote { margin: 0.9em 0; padding: 0.2em 1em; color: var(--mw-muted); border-left: 0.25em solid var(--mw-border); }
+    blockquote > :first-child { margin-top: 0.4em; }
+    blockquote > :last-child { margin-bottom: 0.4em; }
+    ul, ol { padding-left: 1.7em; margin: 0.7em 0; }
+    li { margin: 0.25em 0; }
+    li > ul, li > ol { margin: 0.3em 0; }
+    li.task { list-style: none; margin-left: -1.45em; }
+    li.task input { margin-right: 0.55em; transform: translateY(1px); }
+    code {
+      font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--mw-soft);
+      padding: 0.15em 0.4em;
+      border-radius: 5px;
+    }
+    pre {
+      background: var(--mw-soft);
+      border: 1px solid var(--mw-border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      margin: 0.9em 0;
+    }
+    pre code { background: transparent; padding: 0; font-size: 0.86em; line-height: 1.65; }
+    table { border-collapse: collapse; margin: 0.9em 0; display: block; overflow-x: auto; max-width: 100%; }
+    th, td { border: 1px solid var(--mw-border); padding: 6px 13px; }
+    th { background: var(--mw-soft); font-weight: 600; }
+    tr:nth-child(2n) td { background: var(--mw-soft); }
+    hr { border: 0; border-top: 1px solid var(--mw-border); margin: 1.5em 0; }
+    img { max-width: 100%; border-radius: 8px; }
+    /* 只给预览壳：导出空文档时这句界面提示不能印进成品 */
+    body.mw-preview #content:empty::before { content: "在左侧输入 Markdown，右侧会实时预览。"; color: var(--mw-muted); }
+    /* v2：数学 / 图表 / 脚注 */
+    .mw-math { font-size: 1.05em; }
+    .mw-math-block, .mw-math-display { display: block; text-align: center; margin: 1em 0; overflow-x: auto; overflow-y: hidden; }
+    pre { position: relative; }
+    .mermaid { display: flex; justify-content: center; margin: 1.1em 0; overflow-x: auto; }
+    .mw-copy {
+      position: absolute; top: 8px; right: 8px;
+      font-size: 11px; font-family: -apple-system, "PingFang SC", system-ui, sans-serif;
+      color: var(--mw-muted); background: var(--mw-bg);
+      border: 1px solid var(--mw-border); border-radius: 4px;
+      padding: 2px 8px; cursor: pointer; opacity: 0;
+      transition: opacity 0.15s;
+    }
+    pre:hover .mw-copy { opacity: 1; }
+    .mw-lightbox {
+      position: fixed; left: 0; top: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.78);
+      display: flex; align-items: center; justify-content: center;
+      z-index: 999; cursor: zoom-out;
+    }
+    .mw-lightbox img { max-width: 92%; max-height: 92%; border-radius: 6px; }
+    .mermaid svg { max-width: 100%; height: auto; }
+    sup.footnote-ref { font-size: 0.72em; }
+    sup.footnote-ref a { text-decoration: none; padding: 0 2px; }
+    section.footnotes { margin-top: 2.4em; font-size: 0.92em; color: var(--mw-muted); }
+    section.footnotes ol { padding-left: 1.6em; }
+    section.footnotes li { margin: 0.35em 0; }
+    .footnote-back { text-decoration: none; margin-left: 0.35em; }
+    /* 同一脚注被引用多次时，文末会有一排小回链（↩1 ↩2 …），别让它们把行撑开 */
+    .footnote-back + .footnote-back { margin-left: 0.15em; font-size: 0.85em; }
+    .katex { font-size: 1.06em; }
+    /* 打印（⌘P）：预览里的交互件与缩放不能带到纸上 */
+    @media print {
+      /* 预览缩放是屏幕偏好；纸上按 1.0 排，否则调到 180% 的人打出来全是换行 */
+      body { font-size: 15px; background: #fff !important; color: #000 !important; }
+      .markdown-body { max-width: none; padding: 0; }
+      /* 代码块的「复制」按钮、点开的大图蒙层都不该出现在纸面上 */
+      .mw-copy, .mw-lightbox { display: none !important; }
+      /* 长代码块 / 表格 / 图不要被页边界切断，整块挪到下一页 */
+      pre, table, .mermaid, blockquote { break-inside: avoid; page-break-inside: avoid; }
+      h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
+      /* 纸面上的链接看不出下划线，至少别把颜色印成浅蓝一片看不清 */
+      a { color: #000; text-decoration: underline; }
+      /* 屏幕上是横向滚动的，纸上滚不了：让它按纸宽折行。
+         表格还必须把 display:block 改回 table，否则列宽全靠内容撑，
+         宽表会被挤成一列一列的碎字 */
+      pre, table, .mw-math-block, .mermaid { overflow: visible; }
+      table { display: table; }
+      /* 代码块用 pre-wrap 折行（pre 默认不折行，长行直接被裁掉右半边） */
+      pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+      img { max-width: 100%; }
+    }
+    """
+}

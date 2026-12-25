@@ -1,0 +1,35 @@
+import AppKit
+import WebKit
+
+// MARK: - 主题中心（跟随系统 / 浅色 / 深色；编辑区外观与预览 CSS 联动）
+
+final class ThemeCenter: ObservableObject {
+    static let shared = ThemeCenter()
+    @Published var mode: ThemeMode = Prefs.themeMode
+
+    func set(_ newMode: ThemeMode) {
+        mode = newMode
+        Prefs.themeMode = newMode
+        apply()
+    }
+
+    /// 应用到整个应用（含后续新建窗口）与已注册的预览 WebView
+    func apply() {
+        let appearance: NSAppearance?
+        switch mode {
+        case .auto: appearance = nil
+        case .light: appearance = NSAppearance(named: .aqua)
+        case .dark: appearance = NSAppearance(named: .darkAqua)
+        }
+        NSApp.appearance = appearance
+        // 只清「跟随应用」的窗口。离屏导出窗口是显式 .aqua 的 —— 导出跑到一半切主题，
+        // 以前这里会把它的外观一并抹成 nil，离屏 WebView 跟着变深色，导出的 PDF 就是黑底白字。
+        for window in NSApp.windows where window.identifier != OffscreenRenderer.windowID {
+            window.appearance = nil
+        }
+        let name = mode.cssName
+        WindowManager.shared.forEachModel { model in
+            model.previewWebView?.evaluateJavaScript("window.__mw && __mw.setTheme('\(name)');", completionHandler: nil)
+        }
+    }
+}

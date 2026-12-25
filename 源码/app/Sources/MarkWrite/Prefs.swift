@@ -1,0 +1,90 @@
+import Foundation
+
+// MARK: - 主题模式
+
+enum ThemeMode: Int {
+    case auto = 0
+    case light = 1
+    case dark = 2
+
+    var label: String {
+        switch self {
+        case .auto: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var cssName: String {
+        switch self {
+        case .auto: return "auto"
+        case .light: return "light"
+        case .dark: return "dark"
+        }
+    }
+}
+
+// MARK: - 偏好存取（UserDefaults 封装）
+
+enum Prefs {
+    private static let d = UserDefaults.standard
+
+    static var defaultFontSize: CGFloat {
+        get {
+            let v = d.double(forKey: "mw.defaultFontSize")
+            return v > 0 ? CGFloat(v) : 14
+        }
+        set { d.set(Double(newValue), forKey: "mw.defaultFontSize") }
+    }
+
+    static var themeMode: ThemeMode {
+        get { ThemeMode(rawValue: d.integer(forKey: "mw.themeMode")) ?? .auto }
+        set { d.set(newValue.rawValue, forKey: "mw.themeMode") }
+    }
+
+    static var autosaveEnabled: Bool {
+        get { d.object(forKey: "mw.autosaveEnabled") == nil ? true : d.bool(forKey: "mw.autosaveEnabled") }
+        set { d.set(newValue, forKey: "mw.autosaveEnabled") }
+    }
+
+    static var syncScrollDefault: Bool {
+        get { d.object(forKey: "mw.syncScrollDefault") == nil ? true : d.bool(forKey: "mw.syncScrollDefault") }
+        set { d.set(newValue, forKey: "mw.syncScrollDefault") }
+    }
+
+    static var spellCheckDefault: Bool {
+        get { d.object(forKey: "mw.spellCheck") == nil ? false : d.bool(forKey: "mw.spellCheck") }
+        set { d.set(newValue, forKey: "mw.spellCheck") }
+    }
+
+    static var lineNumbersDefault: Bool {
+        get { d.object(forKey: "mw.lineNumbers") == nil ? true : d.bool(forKey: "mw.lineNumbers") }
+        set { d.set(newValue, forKey: "mw.lineNumbers") }
+    }
+
+    static var workspacePath: String? {
+        get { let v = d.string(forKey: "mw.workspacePath"); return (v?.isEmpty ?? true) ? nil : v }
+        set { 
+            if let newValue { d.set(newValue, forKey: "mw.workspacePath") }
+            else { d.removeObject(forKey: "mw.workspacePath") }
+        }
+    }
+
+    static var focusDefault: Bool {
+        get { d.object(forKey: "mw.focusMode") == nil ? false : d.bool(forKey: "mw.focusMode") }
+        set { d.set(newValue, forKey: "mw.focusMode") }
+    }
+
+    /// 欢迎页只在第一次启动时作为初始正文出现；之后新窗口一律空白。
+    /// 以前每个新窗口的初始正文都是整篇欢迎文档，「新建」等于没新建，
+    /// 想从一张白纸开始还得先全选删掉。
+    static var welcomeShown: Bool {
+        get { d.bool(forKey: "mw.welcomeShown") }
+        set { d.set(newValue, forKey: "mw.welcomeShown") }
+    }
+
+    static var recentPaths: [String] {
+        get { d.stringArray(forKey: "mw.recentFiles") ?? [] }
+        set { d.set(Array(newValue.prefix(10)), forKey: "mw.recentFiles") }
+    }
+}

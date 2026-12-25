@@ -1,0 +1,140 @@
+import Foundation
+
+// MARK: - 自动保存草稿与崩溃恢复
+// 脏文档经防抖后写入 Application Support/墨写/Autosave/<uuid>.json；
+// 正常保存 / 放弃 / 关闭时清理；启动时若存在草稿则提示恢复。
+
+struct RecoveryDraft: Codable {
+    var name: String
+    var originalPath: String?
+    var date: Date
+    var text: String
+}
+
+final class Autosave {
+    static let shared = Autosave()
+
+    private let dir: URL
+    /// 落盘与删除必须排在**同一条串行队列**上。
+    /// 以前写草稿是丢给 global 队列、删除却在主线程直接删：刚按 ⌘S（清草稿）之后，
+    /// 更早排队的那次自动保存才落地，又把草稿写回来了 —— 下次启动就会提示恢复一份
+    /// 其实已经保存好的旧稿，点「恢复」还会用旧内容覆盖新存的文件。
+    private let ioQueue = DispatchQueue(label: "mw.autosave", qos: .utility)
+
+    private init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        dir = base.appendingPathComponent("墨写/Autosave", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    private func fileURL(for id: UUID) -> URL {
+        dir.appendingPathComponent(id.uuidString + ".json")
+    }
+
+    /// 每份草稿的写入代计数。clear() 之后，之前排队的那次写入必须认出自己已经过期。
+    /// 只靠「同一条串行队列」还不够：队列保证的是执行顺序，而 clear 时若那次写入
+    /// **已经进了队列但还没执行**，它照样会在删除之后落地，草稿又冒回来。
+    private let stateLock = NSLock()
+    private var writeGeneration: [UUID: Int] = [:]
+
+    func save(model: DocumentModel) {
+        // 必须在调用线程（主线程）里把快照取完：文档模型是 @MainActor 语义的，
+        // 以前在后台队列里读 model.text / model.isDirty，既可能读到半新半旧的文本，也会被并发检查带走。
+        guard Prefs.autosaveEnabled, model.isDirty else { return }
+        let id = model.instanceID
+        let draft = RecoveryDraft(
+            name: model.displayName,
+            originalPath: model.fileURL?.path,
+            date: Date(),
+            text: model.text
+        )
+        stateLock.lock()
+        let generation = (writeGeneration[id] ?? 0) + 1
+        writeGeneration[id] = generation
+        stateLock.unlock()
+        let dest = fileURL(for: id)
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let current = self.writeGeneration[id] ?? 0
+            self.stateLock.unlock()
+            // 排队期间已经保存 / 换了文档：这份快照是对旧内容的，写下去等于复活一份旧稿
+            guard current == generation else { return }
+            do {
+                let data = try JSONEncoder().encode(draft)
+                try data.write(to: dest, options: .atomic)
+            } catch {
+                // 静默失败：自动保存不打扰写作
+            }
+        }
+    }
+
+    func clear(for id: UUID) {
+        stateLock.lock()
+        writeGeneration[id, default: 0] += 1
+        stateLock.unlock()
+        let target = fileURL(for: id)
+        // 同步等在这条队列上：等的是「之前排进去的写入先做完」，否则删完之后写入才落地，
+        // 草稿又冒出来。一次写入几毫秒，只在保存 / 换文档时走。
+        ioQueue.sync {
+            try? FileManager.default.removeItem(at: target)
+        }
+    }
+
+    func clearAll() {
+        // 连同在途写入一起作废：设置里关掉自动保存时，排着队的快照不能再把草稿写回来
+        stateLock.lock()
+        // 先取一份 key 的快照再改字典：直接遍历 writeGeneration.keys 的同时写同一个字典，
+        // 是标准的「集合在枚举中被修改」，长跑必崩。
+        for key in Array(writeGeneration.keys) { writeGeneration[key, default: 0] += 1 }
+        stateLock.unlock()
+        ioQueue.sync {
+            if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for f in files where f.pathExtension == "json" {
+                    try? FileManager.default.removeItem(at: f)
+                }
+            }
+        }
+    }
+
+    /// 启动时枚举可恢复的草稿。
+    /// 除了「能解码」，还要把已经没有意义的草稿剔掉：正常保存过、关窗、或在别的窗口里
+    /// 已经存盘之后，草稿内容与磁盘上的文件一模一样 —— 这时再弹「要恢复这份草稿吗」，
+    /// 用户点了「恢复」只会得到一份被标成「未保存」的同名文件，白白吓一跳。
+    func pendingDrafts() -> [(url: URL, draft: RecoveryDraft)] {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
+        var out: [(url: URL, draft: RecoveryDraft)] = []
+        for f in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where f.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: f),
+                  let draft = try? JSONDecoder().decode(RecoveryDraft.self, from: data) else {
+                // 半截文件（崩溃时正好写到一半）：留着也没法恢复，顺手清掉
+                try? FileManager.default.removeItem(at: f)
+                continue
+            }
+            if Self.isRedundant(draft) {
+                try? FileManager.default.removeItem(at: f)
+                continue
+            }
+            out.append((f, draft))
+        }
+        return out
+    }
+
+    /// 草稿是否已经没有必要恢复（纯逻辑，可无头自检）
+    static func isRedundant(_ draft: RecoveryDraft) -> Bool {
+        guard let path = draft.originalPath, !path.isEmpty else { return false }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return false }
+        // 用打开文件那套解码（GB18030 / BOM …）比内容；解不出来就当不可判断，保留草稿
+        guard let onDisk = DocumentModel.decodeText(data) else { return false }
+        // 行尾差异不该让草稿「看起来还有救」：统一成 \n 再比
+        func norm(_ s: String) -> String {
+            s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
+        return norm(onDisk) == norm(draft.text)
+    }
+
+    func remove(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+}

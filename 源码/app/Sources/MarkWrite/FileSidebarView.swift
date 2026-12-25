@@ -1,0 +1,404 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 侧栏（文件 / 大纲 双模式）
+
+struct FileSidebarView: View {
+    @ObservedObject var model: DocumentModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $model.sidebarMode) {
+                Label("文件", systemImage: "doc.on.doc").tag(0)
+                Label("大纲", systemImage: "list.bullet.indent").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(8)
+
+            if model.sidebarMode == 1 {
+                outlineList
+            } else {
+                filesContent
+            }
+        }
+    }
+
+    // MARK: 文件模式（v3.0 工作区：文件夹树 + 全文搜索）
+
+    @State private var expandedDirs: Set<String> = []
+    /// 上次「自动展开顶层目录」时的根路径。树每保存一次就会被重扫一遍
+    /// （保存、切换文件、点刷新都会），如果每次新树都无条件展开顶层，
+    /// 用户刚折起一个文件夹、一按 ⌘S 又自己弹开，侧栏永远收不住。
+    @State private var autoExpandedRoot: String?
+
+    @ViewBuilder
+    private var filesContent: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                Text(model.effectiveWorkspaceURL?.lastPathComponent ?? "工作区")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if model.workspaceURL != nil {
+                    Button { model.clearWorkspace() } label: {
+                        Image(systemName: "xmark.circle")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.borderless)
+                    .help("清除工作区（回落到当前文档目录）")
+                }
+                Button { model.openWorkspaceFolder() } label: {
+                    Image(systemName: "folder.badge.gearshape")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.borderless)
+                .help("打开工作区文件夹（⌘⇧O）")
+                Button { model.refreshSidebar() } label: {
+                    if model.workspaceBusy {
+                        ProgressView().scaleEffect(0.5).frame(width: 12, height: 12)
+                    } else {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                    }
+                }
+                .buttonStyle(.borderless)
+                .help("刷新")
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 7)
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                TextField("搜索工作区", text: $model.workspaceSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .onChange(of: model.workspaceSearchQuery) { _ in model.scheduleWorkspaceSearch() }
+                if !model.workspaceSearchQuery.isEmpty {
+                    Button { model.workspaceSearchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+            .padding(.horizontal, 8)
+            .padding(.bottom, 7)
+
+            Divider()
+
+            let query = model.workspaceSearchQuery.trimmingCharacters(in: .whitespaces)
+            if !query.isEmpty {
+                searchResults
+            } else {
+                workspaceTreeList
+            }
+        }
+        // 挂在最外层而不是树列表上：树为空时那个 List 根本不在视图层级里，
+        // 第一份扫出来的树到达时没有订阅者，顶层目录就再也不会自动展开
+        // （侧栏停在一排折起来的文件夹上，看起来像「工作区没打开」）。
+        .onAppear { autoExpandTopLevel(model.workspaceTree) }
+        .onReceive(model.$workspaceTree) { autoExpandTopLevel($0) }
+    }
+
+    /// 只在「换了根目录」时默认展开顶层：同一个根目录下的后续刷新
+    /// （保存、切换文件、点刷新）不能动用户刚折起来的文件夹。
+    private func autoExpandTopLevel(_ tree: [WorkspaceNode]) {
+        guard !tree.isEmpty else { return }
+        let root = model.effectiveWorkspaceURL?.path ?? ""
+        guard autoExpandedRoot != root else { return }
+        autoExpandedRoot = root
+        for n in tree where n.isDir { expandedDirs.insert(n.url.path) }
+    }
+
+    // MARK: 工作区树
+
+    @ViewBuilder
+    private var workspaceTreeList: some View {
+        if model.workspaceTree.isEmpty {
+            VStack(spacing: 10) {
+                Spacer()
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 22))
+                    .foregroundColor(.secondary)
+                Text(model.effectiveWorkspaceURL == nil
+                     ? "尚未打开文件"
+                     : (model.workspaceMissing
+                        ? "工作区文件夹已不在原处（被改名、移走，或外接盘没挂载）"
+                        : "目录中没有 Markdown / 文本文件"))
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+                HStack {
+                    Button("打开文件…") { model.openDocument() }
+                        .controlSize(.small)
+                    Button("打开工作区…") { model.openWorkspaceFolder() }
+                        .controlSize(.small)
+                }
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            List {
+                // 超过 2000 项时只显示了一部分：不说出来的话，用户翻遍侧栏找不到
+                // 某个文件，只会以为墨写把稿子弄丢了。
+                if model.treeTruncated {
+                    Text("目录超过 2000 项，仅显示一部分")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                ForEach(model.workspaceTree) { node in
+                    nodeRow(node, depth: 0)
+                }
+            }
+            .listStyle(.sidebar)
+        }
+    }
+
+    private func nodeRow(_ node: WorkspaceNode, depth: Int) -> AnyView {
+        if node.isDir {
+            return AnyView(
+                DisclosureGroup(isExpanded: bindingFor(node.url)) {
+                    ForEach(node.children) { child in
+                        nodeRow(child, depth: depth + 1)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: expandedDirs.contains(node.url.path) ? "folder.fill" : "folder")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color.accentColor.opacity(0.8))
+                        Text(node.name)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+            )
+        } else {
+            return AnyView(fileRow(SidebarFile(url: node.url)))
+        }
+    }
+
+    private func bindingFor(_ url: URL) -> Binding<Bool> {
+        Binding(
+            get: { expandedDirs.contains(url.path) },
+            set: { on in
+                if on { expandedDirs.insert(url.path) } else { expandedDirs.remove(url.path) }
+            }
+        )
+    }
+
+    // MARK: 搜索结果
+
+    /// 列表里这批结果是不是「上一个关键词」留下的。
+    /// 用户每敲一个字都会重排一次检索（防抖 0.25 秒），期间列表里仍是旧结果；
+    /// 以前没有任何提示，看起来像「搜索没反应 / 搜到的位置点进去不对」。
+    /// 抽成纯函数，纯粹是为了让 `--selftest` 能钉住它：
+    /// 判断写反了要么永远显示「正在搜索」、要么永远显示旧结果，两种都很难靠肉眼发现。
+    ///
+    /// 第一次开始搜（`resultFor` 还是空的）也算过期：防抖那 250 毫秒里
+    /// 若判成「结果还算数」，侧栏会先闪一下「无结果」，然后才变成正在搜索。
+    static func resultsAreStale(typed: String, resultFor: String) -> Bool {
+        let t = typed.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return false }
+        return t != resultFor
+    }
+
+    private var resultsAreStale: Bool {
+        Self.resultsAreStale(typed: model.workspaceSearchQuery, resultFor: model.searchResultQuery)
+    }
+
+    @ViewBuilder
+    private var searchResults: some View {
+        if model.searchSearching || resultsAreStale {
+            VStack(spacing: 8) {
+                Spacer()
+                ProgressView().controlSize(.small)
+                Text("正在搜索…").font(.system(size: 11)).foregroundColor(.secondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else if model.workspaceMissing {
+            // 根目录不在了：检索必然是零命中。说「无结果」等于告诉用户
+            // 「稿子里确实没有这个词」，而真实原因是根本没搜到任何文件。
+            VStack(spacing: 8) {
+                Spacer()
+                Image(systemName: "externaldrive.badge.questionmark")
+                    .font(.system(size: 20))
+                    .foregroundColor(.secondary)
+                Text("工作区文件夹已不在原处，无法搜索")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else if model.workspaceSearchResults.isEmpty {
+            VStack(spacing: 8) {
+                Spacer()
+                Image(systemName: "questionmark.folder")
+                    .font(.system(size: 20))
+                    .foregroundColor(.secondary)
+                Text("无结果").font(.system(size: 12)).foregroundColor(.secondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            List {
+                Section {
+                    ForEach(model.workspaceSearchResults) { hit in
+                        hitRow(hit)
+                    }
+                } header: {
+                    // 被上限截断时要说出来：否则用户会以为后面几章里真的一次都没出现
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.searchTruncated
+                             ? "\(model.workspaceSearchResults.count) 个结果（已达上限，仅显示一部分）"
+                             : "\(model.workspaceSearchResults.count) 个结果")
+                        // 超过 2 MB 的稿子不参与检索；不说出来的话，用户会以为里面真的没有这个词
+                        if model.searchSkippedFiles > 0 {
+                            Text("另有 \(model.searchSkippedFiles) 个文件超过 2 MB，未参与检索")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                }
+            }
+            .listStyle(.sidebar)
+        }
+    }
+
+    @ViewBuilder
+    private func hitRow(_ hit: WorkspaceSearchHit) -> some View {
+        // 走 sameFile 而不是比字面路径：工作区根目录本身是软链时，
+        // 检索结果里是软链路径、当前文档是它解析后的真实路径，字面量永远不相等，
+        // 于是「当前这篇」永远不高亮。
+        let current = DocumentModel.sameFile(hit.url, model.fileURL)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Image(systemName: current ? "doc.text.fill" : "doc.text")
+                    .font(.system(size: 11))
+                    .foregroundColor(current ? Color.accentColor : .secondary)
+                Text(hit.relPath)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(hit.url.path)
+                Text("L\(hit.line)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            Text(hit.excerpt.isEmpty ? "（空行）" : hit.excerpt)
+                .font(.system(size: 11))
+                .foregroundColor(.primary.opacity(0.75))
+                .lineLimit(2)
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture { model.openSearchHit(hit) }
+        .contextMenu {
+            Button("在新窗口中打开") { WindowManager.shared.openNewWindow(load: hit.url) }
+            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([hit.url]) }
+        }
+    }
+
+    @ViewBuilder
+    private func fileRow(_ file: SidebarFile) -> some View {
+        let current = DocumentModel.sameFile(file.url, model.fileURL)
+        HStack(spacing: 6) {
+            Image(systemName: current ? "doc.text.fill" : "doc.text")
+                .font(.system(size: 12))
+                .foregroundColor(current ? Color.accentColor : Color.secondary)
+            Text(file.name)
+                .font(.system(size: 12, weight: current ? .semibold : .regular))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            if current && model.isDirty {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 6, height: 6)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture { model.openSidebarFile(file.url) }
+        .listRowBackground(current ? Color.accentColor.opacity(0.12) : Color.clear)
+        .contextMenu {
+            Button("在新窗口中打开") { WindowManager.shared.openNewWindow(load: file.url) }
+            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+            Divider()
+            Button("刷新列表") { model.refreshSidebar() }
+        }
+    }
+
+    // MARK: 大纲模式
+
+    @ViewBuilder
+    private var outlineList: some View {
+        if model.outline.isEmpty {
+            VStack(spacing: 10) {
+                Spacer()
+                Image(systemName: "list.bullet.indent")
+                    .font(.system(size: 22))
+                    .foregroundColor(.secondary)
+                Text("暂无标题")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                Text("用 # 开头写作标题，会出现在这里")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            List {
+                ForEach(model.outline) { entry in
+                    outlineRow(entry)
+                }
+            }
+            .listStyle(.sidebar)
+        }
+    }
+
+    @ViewBuilder
+    private func outlineRow(_ entry: OutlineEntry) -> some View {
+        let active = entry.id == model.activeOutlineID
+        HStack(spacing: 6) {
+            if entry.level <= 2 {
+                Image(systemName: "number")
+                    .font(.system(size: 10))
+                    .foregroundColor(active ? Color.accentColor : Color.secondary)
+            }
+            Text(entry.text)
+                .font(.system(size: entry.level <= 1 ? 12.5 : 12, weight: active || entry.level <= 1 ? .semibold : .regular))
+                .foregroundColor(active ? Color.accentColor : Color.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer()
+        }
+        .padding(.leading, CGFloat((entry.level - 1) * 14))
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.navigate(toLine: entry.line)
+            // 点完大纲项之后键盘焦点还停在侧栏上：接着打字没有落点，得先用鼠标点一下正文。
+            // 只在前台窗口里夺焦点，别把另一个窗口的编辑器设成第一响应者。
+            model.focusEditorIfFrontmost()
+        }
+        .listRowBackground(active ? Color.accentColor.opacity(0.10) : Color.clear)
+        .help("跳转到第 \(entry.line) 行")
+    }
+}
