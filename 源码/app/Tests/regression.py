@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Use an isolated profile and generated documents. Run with an app bundle or executable path."""
-import os, re, subprocess, tempfile, sys, zipfile
+import argparse, os, re, subprocess, tempfile, zipfile
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-app = Path(sys.argv[1] if len(sys.argv) > 1 else 'dist/墨写.app').resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("app", nargs="?", type=Path, default=Path("dist/墨写.app"))
+parser.add_argument("--headless", action="store_true", help="Run noninteractive checks without an AppKit desktop")
+args = parser.parse_args()
+app = args.app.resolve()
 exe = app / 'Contents/MacOS/MarkWrite' if app.is_dir() else app
 work = tempfile.TemporaryDirectory(prefix='mw431-')
 tmp = Path(work.name).resolve()
@@ -91,6 +95,11 @@ empty.mkdir()
 run('--export-epub',empty,epub,ok=False)
 assert epub.read_bytes()==before
 print('✓ 导出失败不覆盖原书',flush=True)
+if args.headless:
+    work.cleanup()
+    print("无界面回归通过。请在 Mac 桌面上运行 make test 验证窗口、Word 和 PDF。")
+    raise SystemExit(0)
+
 sample=tmp/'sample'
 sample.mkdir()
 doc=sample/'测试文稿.md'

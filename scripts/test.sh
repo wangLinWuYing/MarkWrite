@@ -7,4 +7,8 @@ swift build -c debug -Xswiftc -warnings-as-errors
 debug_bin="$(swift build -c debug --show-bin-path)/MarkWrite"
 "$debug_bin" --selftest
 ./build.sh
-python3 Tests/regression.py dist/墨写.app
+if [ "${MW_HEADLESS:-0}" = "1" ]; then
+  python3 Tests/regression.py dist/墨写.app --headless
+else
+  python3 Tests/regression.py dist/墨写.app
+fi
