@@ -5,7 +5,7 @@ import Foundation
 
 enum MarkWriteURLCommand: Equatable {
     case open(path: String, line: Int?)
-    case append(text: String, file: String?, source: String?)
+    case append(text: String?, image: String?, file: String?, source: String?)
     case focus(enabled: Bool?)
 
     static func parse(_ url: URL) -> MarkWriteURLCommand? {
@@ -29,13 +29,20 @@ enum MarkWriteURLCommand: Equatable {
             let line = query["line"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
             return .open(path: expanded, line: line)
         case "append":
-            guard let rawText = query["text"], !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return nil
-            }
+            let rawText = query["text"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanText = (rawText?.isEmpty == false) ? rawText : nil
+            let rawImage = query["image"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expandedImage = (rawImage?.isEmpty == false) ? (rawImage! as NSString).expandingTildeInPath : nil
+            guard cleanText != nil || expandedImage != nil else { return nil }
             let file = query["file"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             let expandedFile = (file?.isEmpty == false) ? (file! as NSString).expandingTildeInPath : nil
             let source = query["source"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .append(text: rawText, file: expandedFile, source: (source?.isEmpty == false) ? source : nil)
+            return .append(
+                text: cleanText,
+                image: expandedImage,
+                file: expandedFile,
+                source: (source?.isEmpty == false) ? source : nil
+            )
         case "focus":
             let raw = query["enabled"]?.lowercased()
             let enabled: Bool?
@@ -195,10 +202,11 @@ final class SuiteCoordinator {
                 }
             }
 
-        case .append(let text, let file, let source):
+        case .append(let text, let imagePath, let file, let source):
             let targetURL = resolveInboxURL(explicitPath: file, model: model)
-            let formatted = Self.formatInboxBlock(text: text, source: source)
             do {
+                let relImagePath = try Self.importImageIfPresent(imagePath, nextTo: targetURL)
+                let formatted = Self.formatInboxBlock(text: text, imageRelativePath: relImagePath, source: source)
                 try Self.appendText(formatted, to: targetURL)
                 let targetModel = openOrFocusFile(targetURL, reloadIfOpen: true, fallbackModel: model)
                 let lastLine = max(1, targetModel.text.components(separatedBy: .newlines).count)
@@ -239,13 +247,49 @@ final class SuiteCoordinator {
         return URL(fileURLWithPath: fallback, isDirectory: true).appendingPathComponent("素材收集.md")
     }
 
-    static func formatInboxBlock(text: String, source: String?, date: Date = Date()) -> String {
+    static func importImageIfPresent(_ imagePath: String?, nextTo targetMarkdown: URL, date: Date = Date()) throws -> String? {
+        guard let imagePath, !imagePath.isEmpty else { return nil }
+        let srcURL = URL(fileURLWithPath: imagePath)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: srcURL.path) else { return nil }
+        let allowed = Set(["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"])
+        let rawExt = srcURL.pathExtension.lowercased()
+        let ext = allowed.contains(rawExt) ? rawExt : "png"
+        let assetsDir = targetMarkdown.deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
+        try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        let shortID = String(UUID().uuidString.prefix(6)).lowercased()
+        let fileName = "clip-\(df.string(from: date))-\(shortID).\(ext)"
+        let dstURL = assetsDir.appendingPathComponent(fileName)
+        try fm.copyItem(at: srcURL, to: dstURL)
+        return "assets/\(fileName)"
+    }
+
+    static func formatInboxBlock(
+        text: String?,
+        imageRelativePath: String? = nil,
+        source: String?,
+        date: Date = Date()
+    ) -> String {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HH:mm"
         let stamp = df.string(from: date)
         let srcLabel = (source?.isEmpty == false) ? " · 来源：\(source!)" : ""
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\n\n---\n\n> 摘录于 \(stamp)\(srcLabel)\n\n\(trimmed)\n"
+        var parts: [String] = ["\n\n---\n\n> 摘录于 \(stamp)\(srcLabel)"]
+        if let rel = imageRelativePath, !rel.isEmpty {
+            parts.append("![截图素材](\(rel))")
+            if let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                let quoted = trimmed
+                    .components(separatedBy: .newlines)
+                    .map { "> \($0)" }
+                    .joined(separator: "\n")
+                parts.append("> **OCR 识别文字**\n>\n\(quoted)")
+            }
+        } else if let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            parts.append(trimmed)
+        }
+        return parts.joined(separator: "\n\n") + "\n"
     }
 
     static func appendText(_ block: String, to fileURL: URL) throws {
