@@ -1418,10 +1418,13 @@ final class DocumentModel: ObservableObject, Identifiable {
             }
             guard !externalPromptInFlight else { return }
             // 同一个磁盘版本只问一次：用户选过「保留我的内容」之后，
-            // 每次切回窗口都再弹一遍就成了噪音。
+            // 每次切回窗口都再弹一遍就成了噪音；而选「稍后处理」应真正允许下次再问。
             guard externalPromptedStamp != current else { return }
-            externalPromptedStamp = current
             externalPromptInFlight = true
+            defer {
+                externalPromptInFlight = false
+                WindowManager.shared.focusActiveEditor(preferring: self)
+            }
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "“\(displayName)”在磁盘上被其他程序修改了"
@@ -1430,12 +1433,10 @@ final class DocumentModel: ObservableObject, Identifiable {
             alert.addButton(withTitle: "载入磁盘版本")
             alert.addButton(withTitle: "稍后处理")
             let response = alert.runModal()
-            externalPromptInFlight = false
-            WindowManager.shared.focusActiveEditor(preferring: self)
             switch response {
             case .alertFirstButtonReturn:
                 // 仅去重弹窗，不能把“保留”视为同意覆盖。
-                break
+                externalPromptedStamp = current
             case .alertSecondButtonReturn:
                 let confirm = NSAlert()
                 confirm.alertStyle = .warning

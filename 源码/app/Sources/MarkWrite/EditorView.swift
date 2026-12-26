@@ -118,8 +118,8 @@ struct EditorView: NSViewRepresentable {
             // 顺序也不能反：给 string 赋值本身也可能登记一条撤销，先清再写就会把它留下来，
             // 按一次 ⌘Z 直接把刚打开的文档换回上一篇。
             context.coordinator.resetUndoHistory(in: textView)
-            textView.setSelectedRange(NSRange(location: 0, length: 0))
             context.coordinator.rebuildLineIndex()
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
             context.coordinator.prepareForFreshDocument()
             if let sv = textView.enclosingScrollView {
                 sv.contentView.scroll(to: .zero)

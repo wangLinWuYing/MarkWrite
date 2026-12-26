@@ -72,6 +72,10 @@ final class Autosave {
             guard current == generation else { return }
             let message: String?
             do {
+                try FileManager.default.createDirectory(
+                    at: dest.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
                 let data = try JSONEncoder().encode(draft)
                 try data.write(to: dest, options: .atomic)
                 message = nil

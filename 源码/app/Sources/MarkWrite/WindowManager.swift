@@ -71,12 +71,12 @@ final class WindowManager: NSObject {
         // 同一个全局偏好，于是刚开的空白窗口侧栏里显示的是另一个窗口的文件夹，
         // 还会把那个目录整个扫一遍。
         if mainModel == nil && controllers.isEmpty { model.restoreWorkspaceIfSet() }
+        controllers.append(controller)
         controller.attach(window)
         if window.frameAutosaveName.isEmpty {
             WindowManager.frameCounter += 1
             window.setFrameAutosaveName("MarkWriteWindow-\(WindowManager.frameCounter)")
         }
-        controllers.append(controller)
         print("MW: attach window (\(window.title))")
         return controller
     }
@@ -94,7 +94,11 @@ final class WindowManager: NSObject {
     }
 
     private func openWindow(load url: URL? = nil, asTab: Bool) -> DocumentModel {
-        let anchor = asTab ? NSApp.keyWindow : nil
+        let anchor: NSWindow? = asTab ? (
+            [NSApp.keyWindow, NSApp.mainWindow, lastActiveModel.flatMap { controller(for: $0)?.window }]
+                .compactMap { $0 }
+                .first { $0.tabbingIdentifier == WindowManager.tabID }
+        ) : nil
         let model = DocumentModel()
         let controller = WindowController(model: model)
         let hosting = NSHostingView(rootView: ContentView(model: model))
@@ -109,10 +113,10 @@ final class WindowManager: NSObject {
         // 随后关标签页 / 关全部那一轮 performClose 就可能打在已释放的对象上。
         window.isReleasedWhenClosed = false
         window.tabbingIdentifier = WindowManager.tabID
-        window.contentView = hosting
         window.title = "\(model.displayName) — MarkWrite"
-        controller.attach(window)
         controllers.append(controller)
+        controller.attach(window)
+        window.contentView = hosting
         if asTab, let anchor, anchor.tabbingIdentifier == WindowManager.tabID {
             anchor.addTabbedWindow(window, ordered: .above)
             window.makeKeyAndOrderFront(nil)
