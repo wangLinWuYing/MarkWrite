@@ -95,7 +95,7 @@ final class WindowManager: NSObject {
 
     private func openWindow(load url: URL? = nil, asTab: Bool) -> DocumentModel {
         let anchor: NSWindow? = asTab ? (
-            [NSApp.keyWindow, NSApp.mainWindow, lastActiveModel.flatMap { controller(for: $0)?.window }]
+            [NSApp.keyWindow, NSApp.mainWindow, lastActiveModel.flatMap { self.controller(for: $0)?.window }]
                 .compactMap { $0 }
                 .first { $0.tabbingIdentifier == WindowManager.tabID }
         ) : nil
