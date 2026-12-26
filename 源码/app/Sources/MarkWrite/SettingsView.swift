@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - 偏好设置窗口（⌘,）
@@ -126,24 +127,30 @@ struct SettingsView: View {
                     }
                 ))
             }
-            Section("生态联动（LocalSuite）") {
-                Toggle("CalendarTodo 开启专注时自动进入专注模式", isOn: Binding(
+            Section("LocalSuite 生态协同") {
+                MarkWriteSuiteStripView()
+                Toggle("随 CalendarTodo 专注番茄钟自动进入专注模式", isOn: Binding(
                     get: { suiteAutoFocus },
                     set: {
                         suiteAutoFocus = $0
                         Prefs.suiteAutoFocus = $0
                     }
                 ))
-                Toggle("保存时输出脱敏写作字数快照（不含正文）", isOn: Binding(
+                Toggle("保存时共享脱敏写作进度（不含稿件正文）", isOn: Binding(
                     get: { suiteSnapshot },
                     set: {
                         suiteSnapshot = $0
                         Prefs.suiteSnapshotEnabled = $0
                     }
                 ))
-                Text("已支持 markwrite://open 与 markwrite://append，可接收 ClipStack 素材及 CalendarTodo 周报。")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
+                DisclosureGroup("自动化与 URL Scheme") {
+                    Text("markwrite://open?path=…  ·  markwrite://append?text=…&image=…")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+                }
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -163,5 +170,72 @@ struct SettingsView: View {
             suiteAutoFocus = Prefs.suiteAutoFocus
             suiteSnapshot = Prefs.suiteSnapshotEnabled
         }
+    }
+}
+
+private struct MarkWriteSuiteStripView: View {
+    private struct Member: Identifiable {
+        let id: String
+        let name: String
+        let symbol: String
+    }
+
+    private let members: [Member] = [
+        .init(id: "clipstack", name: "ClipStack", symbol: "doc.on.clipboard"),
+        .init(id: "calendartodo", name: "CalendarTodo", symbol: "calendar"),
+        .init(id: "markwrite", name: "墨写", symbol: "doc.text"),
+        .init(id: "activitylogger", name: "ActivityLogger", symbol: "chart.bar.xaxis")
+    ]
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(members) { m in
+                let isSelf = m.id == "markwrite"
+                let appURL = URL(string: "\(m.id)://").flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+                let installed = isSelf || appURL != nil
+                Button {
+                    if let url = appURL, !isSelf {
+                        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                    } else if !installed, let portal = URL(string: "https://wanglinwuying.github.io/LocalSuite/") {
+                        NSWorkspace.shared.open(portal)
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        if let appURL {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: appURL.path))
+                                .resizable()
+                                .frame(width: 24, height: 24)
+                        } else {
+                            Image(systemName: m.symbol)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundColor(.secondary)
+                                .frame(width: 24, height: 24)
+                        }
+                        Text(m.name)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(installed ? .primary : .secondary)
+                            .lineLimit(1)
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(isSelf ? Color.accentColor : (installed ? Color.green : Color.secondary.opacity(0.35)))
+                                .frame(width: 4.5, height: 4.5)
+                            Text(isSelf ? "本应用" : (installed ? "已就绪" : "未安装"))
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .padding(.horizontal, 4)
+                    .background(Color.primary.opacity(isSelf ? 0.06 : 0.03), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(isSelf ? 0.14 : 0.07), lineWidth: 0.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
