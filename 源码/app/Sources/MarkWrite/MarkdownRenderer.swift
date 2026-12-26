@@ -178,35 +178,36 @@ enum MarkdownRenderer {
                 i += 1
                 continue
             }
-            // 脚注定义（支持缩进续行）
-            if let def = footnoteDefinition(line) {
-                var text = def.text
-                var j = i + 1
-                while j < lines.count {
-                    let candidate = lines[j]
-                    let trimmed = candidate.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty { break }
-                    if candidate.hasPrefix("  ") || candidate.hasPrefix("\t") {
-                        text += "\n" + trimmed
-                        j += 1
-                    } else {
-                        break
+            // 脚注定义（支持缩进续行）与引用式链接定义：快速跳过不含 `[` 或 `:` 的普通行
+            if line.utf8.contains(0x5B) && line.utf8.contains(0x3A) {
+                if let def = footnoteDefinition(line) {
+                    var text = def.text
+                    var j = i + 1
+                    while j < lines.count {
+                        let candidate = lines[j]
+                        let trimmed = candidate.trimmingCharacters(in: .whitespaces)
+                        if trimmed.isEmpty { break }
+                        if candidate.hasPrefix("  ") || candidate.hasPrefix("\t") {
+                            text += "\n" + trimmed
+                            j += 1
+                        } else {
+                            break
+                        }
                     }
+                    ctx.addFootnoteDefinition(id: def.id, text: text)
+                    cleaned.append(("", number))
+                    i = max(j, i + 1)
+                    continue
                 }
-                ctx.addFootnoteDefinition(id: def.id, text: text)
-                cleaned.append(("", number))
-                i = max(j, i + 1)
-                continue
-            }
-            // 引用式链接定义 [label]: url "title"
-            if let def = linkReferenceDefinition(line) {
-                let key = ctx.normalizeLabel(def.label)
-                if !key.hasPrefix("^"), ctx.refs[key] == nil {
-                    ctx.refs[key] = RenderContext.LinkRef(url: def.url, title: def.title)
+                if let def = linkReferenceDefinition(line) {
+                    let key = ctx.normalizeLabel(def.label)
+                    if !key.hasPrefix("^"), ctx.refs[key] == nil {
+                        ctx.refs[key] = RenderContext.LinkRef(url: def.url, title: def.title)
+                    }
+                    cleaned.append(("", number))
+                    i += 1
+                    continue
                 }
-                cleaned.append(("", number))
-                i += 1
-                continue
             }
             cleaned.append((line, number))
             i += 1
@@ -214,17 +215,38 @@ enum MarkdownRenderer {
         return cleaned
     }
 
+    private static let fnDefRegex = try! NSRegularExpression(pattern: "^ {0,3}\\[\\^([^\\]]+)\\]:[ \\t]*(.*)$")
+    private static let linkRefDefRegex = try! NSRegularExpression(pattern: "^ {0,3}\\[([^\\]]+)\\]:[ \\t]*(<[^>]+>|\\S+)[ \\t]*(?:\"([^\"]*)\"|\\(([^)]*)\\))?[ \\t]*$")
+    private static let imgInlineRegex = try! NSRegularExpression(pattern: "!\\[([^\\]]*)\\]\\(((?:[^()\\s]+|\\([^()\\s]*\\))+)(?:\\s+\"([^\"]*)\")?\\)")
+    private static let imgRefRegex = try! NSRegularExpression(pattern: "!\\[([^\\]]*)\\]\\[([^\\]]*)\\]")
+    private static let linkInlineRegex = try! NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\(((?:[^()\\s]+|\\([^()\\s]*\\))+)(?:\\s+\"([^\"]*)\")?\\)")
+    private static let linkRefRegex = try! NSRegularExpression(pattern: "(?<!!)\\[([^\\]]*)\\]\\[([^\\]]*)\\]")
+    private static let linkShortcutRegex = try! NSRegularExpression(pattern: "(?<!!)\\[([^\\]\\n]+)\\](?!\\(|\\[|:)")
+    private static let fnRefRegex = try! NSRegularExpression(pattern: "\\[\\^([^\\]]+)\\]")
+    private static let autoLinkRegex = try! NSRegularExpression(pattern: "&lt;((?:https?|mailto):[^\\s&]*(?:&amp;[^\\s&]*)*)&gt;")
+    private static let boldItalicStarRegex = try! NSRegularExpression(pattern: "\\*\\*\\*([^\\s*](?:[^*]*?[^\\s*])?)\\*\\*\\*")
+    private static let boldStarRegex = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9*])\\*\\*(?!\\s)([^\\n]+?)(?<!\\s)\\*\\*")
+    private static let boldUnderRegex = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])__(?!\\s)([^\\n]+?)(?<!\\s)__")
+    private static let italicStarRegex = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![A-Za-z0-9_*])")
+    private static let italicUnderRegex = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])_(?!\\s)([^_\\n]+?)(?<!\\s)_(?![A-Za-z0-9_])")
+    private static let strikeRegex = try! NSRegularExpression(pattern: "~~(?!\\s)([^\\n]+?)(?<!\\s)~~")
+    private static let labelEscapeRegex = try! NSRegularExpression(pattern: "\\\\([\\\\`*_{}\\[\\]()#+\\-.!~>|\"'$^])")
+    private static let labelCodeRegex = try! NSRegularExpression(pattern: "(?<!`)(`+)(?!`)([\\s\\S]+?)(?<!`)\\1(?!`)")
+    private static let labelPlaceholderRegex = try! NSRegularExpression(pattern: "\u{E010}(\\d+)\u{E011}")
+    private static let defaultTokRegex = try! NSRegularExpression(pattern: "\u{E001}(\\d+)\u{E002}")
+    private static let htmlTagStripRegex = try! NSRegularExpression(pattern: "<[^>]+>")
+
     private static func footnoteDefinition(_ line: String) -> (id: String, text: String)? {
-        guard let m = firstMatch(line, pattern: "^ {0,3}\\[\\^([^\\]]+)\\]:[ \\t]*(.*)$") else { return nil }
         let ns = line as NSString
+        guard let m = fnDefRegex.firstMatch(in: line, options: [], range: NSRange(location: 0, length: ns.length)) else { return nil }
         let id = group(m, 1, ns)
         let text = group(m, 2, ns)
         return (id, text)
     }
 
     private static func linkReferenceDefinition(_ line: String) -> (label: String, url: String, title: String?)? {
-        guard let m = firstMatch(line, pattern: "^ {0,3}\\[([^\\]]+)\\]:[ \\t]*(<[^>]+>|\\S+)[ \\t]*(?:\"([^\"]*)\"|\\(([^)]*)\\))?[ \\t]*$") else { return nil }
         let ns = line as NSString
+        guard let m = linkRefDefRegex.firstMatch(in: line, options: [], range: NSRange(location: 0, length: ns.length)) else { return nil }
         let label = group(m, 1, ns)
         var url = group(m, 2, ns)
         if url.hasPrefix("<") && url.hasSuffix(">") {
@@ -1060,13 +1082,13 @@ enum MarkdownRenderer {
         var codes: [String] = []
         // 链接文字里的反斜杠转义必须先吃掉：`[\*不是斜体\*](u)` 若先跑斜体规则，
         // 两个星号已经被配成一对包进 <em>，再转义就只剩下一对孤零零的反斜杠。
-        t = replace(t, pattern: "\\\\([\\\\`*_{}\\[\\]()#+\\-.!~>|\"'$^])") { m, ns in
+        t = replaceRegex(t, labelEscapeRegex) { m, ns in
             let ch = group(m, 1, ns)
             codes.append(escapeHTML(ch))
             return "\u{E010}\(codes.count - 1)\u{E011}"
         }
         // 行内代码在链接文字里也要保留（`[`code`](u)` 很常见）：抽成占位符
-        t = replace(t, pattern: "(?<!`)(`+)(?!`)([\\s\\S]+?)(?<!`)\\1(?!`)") { m, ns in
+        t = replaceRegex(t, labelCodeRegex) { m, ns in
             var code = group(m, 2, ns)
             if code.count >= 2, code.hasPrefix(" "), code.hasSuffix(" "),
                !code.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -1076,27 +1098,23 @@ enum MarkdownRenderer {
             return "\u{E010}\(codes.count - 1)\u{E011}"
         }
         t = escapeHTML(t)
-        t = replace(t, pattern: "\\*\\*\\*([^\\s*](?:[^*]*?[^\\s*])?)\\*\\*\\*") { m, ns in
-            "<strong><em>\(group(m, 1, ns))</em></strong>"
+        if t.utf8.contains(0x2A) {
+            t = replaceRegex(t, boldItalicStarRegex) { m, ns in "<strong><em>\(group(m, 1, ns))</em></strong>" }
+            t = replaceRegex(t, boldStarRegex) { m, ns in "<strong>\(group(m, 1, ns))</strong>" }
+            t = replaceRegex(t, italicStarRegex) { m, ns in "<em>\(group(m, 1, ns))</em>" }
         }
-        t = replace(t, pattern: "(?<![A-Za-z0-9*])\\*\\*(?!\\s)([^\\n]+?)(?<!\\s)\\*\\*") { m, ns in
-            "<strong>\(group(m, 1, ns))</strong>"
+        if t.utf8.contains(0x5F) {
+            t = replaceRegex(t, boldUnderRegex) { m, ns in "<strong>\(group(m, 1, ns))</strong>" }
+            t = replaceRegex(t, italicUnderRegex) { m, ns in "<em>\(group(m, 1, ns))</em>" }
         }
-        t = replace(t, pattern: "(?<![A-Za-z0-9_])__(?!\\s)([^\\n]+?)(?<!\\s)__") { m, ns in
-            "<strong>\(group(m, 1, ns))</strong>"
+        if t.utf8.contains(0x7E) {
+            t = replaceRegex(t, strikeRegex) { m, ns in "<del>\(group(m, 1, ns))</del>" }
         }
-        t = replace(t, pattern: "(?<![A-Za-z0-9_*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![A-Za-z0-9_*])") { m, ns in
-            "<em>\(group(m, 1, ns))</em>"
-        }
-        t = replace(t, pattern: "(?<![A-Za-z0-9_])_(?!\\s)([^_\\n]+?)(?<!\\s)_(?![A-Za-z0-9_])") { m, ns in
-            "<em>\(group(m, 1, ns))</em>"
-        }
-        t = replace(t, pattern: "~~(?!\\s)([^\\n]+?)(?<!\\s)~~") { m, ns in
-            "<del>\(group(m, 1, ns))</del>"
-        }
-        t = replace(t, pattern: "\u{E010}(\\d+)\u{E011}") { m, ns in
-            let idx = Int(group(m, 1, ns)) ?? 0
-            return idx < codes.count ? codes[idx] : ""
+        if !codes.isEmpty {
+            t = replaceRegex(t, labelPlaceholderRegex) { m, ns in
+                let idx = Int(group(m, 1, ns)) ?? 0
+                return idx < codes.count ? codes[idx] : ""
+            }
         }
         return t
     }
@@ -1106,12 +1124,42 @@ enum MarkdownRenderer {
     }
 
     static func inline(_ text: String, ctx: RenderContext?) -> String {
+        // 单趟 UTF-8 特征扫描：普通纯文本段落直接走 escapeHTML 快路径，跳过全部 15 条正则与 Array(text) 拷贝
+        var hasBackslash = false
+        var hasTick = false
+        var hasDollar = false
+        var hasBracket = false
+        var hasBang = false
+        var hasLt = false
+        var hasStar = false
+        var hasUnder = false
+        var hasTilde = false
+        for b in text.utf8 {
+            switch b {
+            case 0x5C: hasBackslash = true // \
+            case 0x60: hasTick = true      // `
+            case 0x24: hasDollar = true    // $
+            case 0x5B: hasBracket = true   // [
+            case 0x21: hasBang = true      // !
+            case 0x3C: hasLt = true        // <
+            case 0x2A: hasStar = true      // *
+            case 0x5F: hasUnder = true     // _
+            case 0x7E: hasTilde = true     // ~
+            default: break
+            }
+        }
+        if !hasBackslash && !hasTick && !hasDollar && !hasBracket && !hasLt && !hasStar && !hasUnder && !hasTilde {
+            return escapeHTML(text)
+        }
+
         // 选取输入中绝不出现的私有区定界符，防止用户输入伪造占位符注入已暂存的 HTML
         var tokOpen = "\u{E001}"
         while text.contains(tokOpen) { tokOpen += "\u{E001}" }
         var tokClose = "\u{E002}"
         while text.contains(tokClose) { tokClose += "\u{E002}" }
-        let tokPattern = NSRegularExpression.escapedPattern(for: tokOpen) + "(\\d+)" + NSRegularExpression.escapedPattern(for: tokClose)
+        let tokRe: NSRegularExpression = (tokOpen == "\u{E001}" && tokClose == "\u{E002}")
+            ? defaultTokRegex
+            : (regex(NSRegularExpression.escapedPattern(for: tokOpen) + "(\\d+)" + NSRegularExpression.escapedPattern(for: tokClose)) ?? defaultTokRegex)
 
         var store: [(html: String, raw: String)] = []
         func stash(_ html: String, raw: String) -> String {
@@ -1119,11 +1167,11 @@ enum MarkdownRenderer {
             return "\(tokOpen)\(store.count - 1)\(tokClose)"
         }
         func unstash(_ s: String) -> String {
-            // 支持嵌套 stash（例如链接文字内含行内代码）：循环展开直到稳定
+            guard !store.isEmpty else { return s }
             var current = s
             var rounds = 0
             while rounds < 12 {
-                let next = replace(current, pattern: tokPattern) { m, ns in
+                let next = replaceRegex(current, tokRe) { m, ns in
                     let idx = Int(group(m, 1, ns)) ?? 0
                     return idx < store.count ? store[idx].html : ""
                 }
@@ -1133,13 +1181,12 @@ enum MarkdownRenderer {
             }
             return current
         }
-        /// 用于 HTML 属性值（href / src / alt / title）：还原为纯文本原文再转义，
-        /// 绝不把暂存的 HTML 标签（如 <img> / <code> / <span class="mw-math">）展开进双引号属性里。
         func expandRaw(_ s: String) -> String {
+            guard !store.isEmpty else { return s }
             var current = s
             var rounds = 0
             while rounds < 12 {
-                let next = replace(current, pattern: tokPattern) { m, ns in
+                let next = replaceRegex(current, tokRe) { m, ns in
                     let idx = Int(group(m, 1, ns)) ?? 0
                     return idx < store.count ? store[idx].raw : ""
                 }
@@ -1150,199 +1197,190 @@ enum MarkdownRenderer {
             return current
         }
 
-        // 1–3) 单趟左到右扫描：反斜杠转义、行内代码、行内/展示数学。
-        // 必须在同一趟处理：行内代码和 LaTeX 数学内部的反斜杠（如 `\d+\.\d+`、`\{1,2\}`、`\\`）
-        // 必须原样保留，而外层的 `\` `、\$、\* 仍按 Markdown 转义生效。
-        let escapable: Set<Character> = Set("\\`*_{}[]()#+-.!~>|\"'$^")
-        var t = ""
-        t.reserveCapacity(text.count)
-        let chars = Array(text)
-        let count = chars.count
-        var pos = 0
-        while pos < count {
-            let ch = chars[pos]
-            // 1) 反斜杠转义（仅作用于代码与数学外部）
-            if ch == "\\", pos + 1 < count, escapable.contains(chars[pos + 1]) {
-                let lit = String(chars[pos + 1])
-                t += stash(escapeHTML(lit), raw: lit)
-                pos += 2
-                continue
-            }
-            // 2) 行内代码（成对反引号，内部反斜杠原样保留）
-            if ch == "`" {
-                var ticks = 0
-                while pos + ticks < count, chars[pos + ticks] == "`" { ticks += 1 }
-                var scan = pos + ticks
-                var closeStart = -1
-                while scan < count {
-                    if chars[scan] == "`" {
-                        var run = 0
-                        while scan + run < count, chars[scan + run] == "`" { run += 1 }
-                        if run == ticks { closeStart = scan; break }
-                        scan += run
+        // 1–3) 仅在存在 \ / ` / $ 时执行单趟扫描
+        var t: String
+        if hasBackslash || hasTick || hasDollar {
+            let escapable: Set<Character> = Set("\\`*_{}[]()#+-.!~>|\"'$^")
+            t = ""
+            t.reserveCapacity(text.count)
+            let chars = Array(text)
+            let count = chars.count
+            var pos = 0
+            while pos < count {
+                let ch = chars[pos]
+                if ch == "\\", pos + 1 < count, escapable.contains(chars[pos + 1]) {
+                    let lit = String(chars[pos + 1])
+                    t += stash(escapeHTML(lit), raw: lit)
+                    pos += 2
+                    continue
+                }
+                if ch == "`" {
+                    var ticks = 0
+                    while pos + ticks < count, chars[pos + ticks] == "`" { ticks += 1 }
+                    var scan = pos + ticks
+                    var closeStart = -1
+                    while scan < count {
+                        if chars[scan] == "`" {
+                            var run = 0
+                            while scan + run < count, chars[scan + run] == "`" { run += 1 }
+                            if run == ticks { closeStart = scan; break }
+                            scan += run
+                        } else {
+                            scan += 1
+                        }
+                    }
+                    if closeStart > pos + ticks {
+                        var code = String(chars[(pos + ticks)..<closeStart])
+                        let raw = String(chars[pos..<(closeStart + ticks)])
+                        if code.count >= 2, code.hasPrefix(" "), code.hasSuffix(" "),
+                           !code.trimmingCharacters(in: .whitespaces).isEmpty {
+                            code = String(code.dropFirst().dropLast())
+                        }
+                        t += stash("<code>\(escapeHTML(code))</code>", raw: raw)
+                        pos = closeStart + ticks
+                        continue
                     } else {
-                        scan += 1
-                    }
-                }
-                if closeStart > pos + ticks {
-                    var code = String(chars[(pos + ticks)..<closeStart])
-                    let raw = String(chars[pos..<(closeStart + ticks)])
-                    if code.count >= 2, code.hasPrefix(" "), code.hasSuffix(" "),
-                       !code.trimmingCharacters(in: .whitespaces).isEmpty {
-                        code = String(code.dropFirst().dropLast())
-                    }
-                    t += stash("<code>\(escapeHTML(code))</code>", raw: raw)
-                    pos = closeStart + ticks
-                    continue
-                } else {
-                    t += String(repeating: "`", count: ticks)
-                    pos += ticks
-                    continue
-                }
-            }
-            // 3a) 行内展示式数学 $$…$$
-            if ch == "$", pos + 1 < count, chars[pos + 1] == "$" {
-                var scan = pos + 2
-                var closeStart = -1
-                while scan + 1 < count {
-                    if chars[scan] == "$", chars[scan + 1] == "$",
-                       !(scan + 2 < count && chars[scan + 2] == "$") {
-                        closeStart = scan
-                        break
-                    }
-                    scan += 1
-                }
-                if closeStart > pos + 2 {
-                    let tex = String(chars[(pos + 2)..<closeStart])
-                    let raw = String(chars[pos..<(closeStart + 2)])
-                    t += stash(inlineMathNode(tex: tex, display: true), raw: raw)
-                    pos = closeStart + 2
-                    continue
-                }
-            }
-            // 3b) 行内数学 $…$（首尾不带空白、不跨行、收尾 $ 后不紧跟数字，跳过内部 \$）
-            if ch == "$",
-               !(pos + 1 < count && chars[pos + 1] == "$"),
-               pos + 1 < count, !chars[pos + 1].isWhitespace, chars[pos + 1] != "\n" {
-                var scan = pos + 1
-                var closeStart = -1
-                while scan < count, chars[scan] != "\n" {
-                    if chars[scan] == "\\", scan + 1 < count, chars[scan + 1] == "$" {
-                        scan += 2
+                        t += String(repeating: "`", count: ticks)
+                        pos += ticks
                         continue
                     }
-                    if chars[scan] == "$" {
-                        let prevOK = scan > pos + 1 && !chars[scan - 1].isWhitespace
-                        let nextIsDollar = scan + 1 < count && chars[scan + 1] == "$"
-                        let nextIsDigit = scan + 1 < count && chars[scan + 1].isASCII && chars[scan + 1].isNumber
-                        if prevOK && !nextIsDollar && !nextIsDigit {
+                }
+                if ch == "$", pos + 1 < count, chars[pos + 1] == "$" {
+                    var scan = pos + 2
+                    var closeStart = -1
+                    while scan + 1 < count {
+                        if chars[scan] == "$", chars[scan + 1] == "$",
+                           !(scan + 2 < count && chars[scan + 2] == "$") {
                             closeStart = scan
                             break
                         }
+                        scan += 1
                     }
-                    scan += 1
+                    if closeStart > pos + 2 {
+                        let tex = String(chars[(pos + 2)..<closeStart])
+                        let raw = String(chars[pos..<(closeStart + 2)])
+                        t += stash(inlineMathNode(tex: tex, display: true), raw: raw)
+                        pos = closeStart + 2
+                        continue
+                    }
                 }
-                if closeStart > pos + 1 {
-                    let tex = String(chars[(pos + 1)..<closeStart])
-                    let raw = String(chars[pos...closeStart])
-                    t += stash(inlineMathNode(tex: tex, display: false), raw: raw)
-                    pos = closeStart + 1
-                    continue
+                if ch == "$",
+                   !(pos + 1 < count && chars[pos + 1] == "$"),
+                   pos + 1 < count, !chars[pos + 1].isWhitespace, chars[pos + 1] != "\n" {
+                    var scan = pos + 1
+                    var closeStart = -1
+                    while scan < count, chars[scan] != "\n" {
+                        if chars[scan] == "\\", scan + 1 < count, chars[scan + 1] == "$" {
+                            scan += 2
+                            continue
+                        }
+                        if chars[scan] == "$" {
+                            let prevOK = scan > pos + 1 && !chars[scan - 1].isWhitespace
+                            let nextIsDollar = scan + 1 < count && chars[scan + 1] == "$"
+                            let nextIsDigit = scan + 1 < count && chars[scan + 1].isASCII && chars[scan + 1].isNumber
+                            if prevOK && !nextIsDollar && !nextIsDigit {
+                                closeStart = scan
+                                break
+                            }
+                        }
+                        scan += 1
+                    }
+                    if closeStart > pos + 1 {
+                        let tex = String(chars[(pos + 1)..<closeStart])
+                        let raw = String(chars[pos...closeStart])
+                        t += stash(inlineMathNode(tex: tex, display: false), raw: raw)
+                        pos = closeStart + 1
+                        continue
+                    }
+                }
+                t.append(ch)
+                pos += 1
+            }
+        } else {
+            t = text
+        }
+
+        // 4–6) 仅在含 `[` 时跑图片 / 链接 / 脚注规则
+        if hasBracket {
+            if hasBang {
+                t = replaceRegex(t, imgInlineRegex) { m, ns in
+                    let rawFull = expandRaw(ns.substring(with: m.range))
+                    let alt = expandRaw(group(m, 1, ns))
+                    let url = expandRaw(group(m, 2, ns))
+                    guard let safe = sanitizeURL(url) else { return "![" + alt + "](" + url + ")" }
+                    var tag = "<img src=\"\(escapeHTML(safe))\" alt=\"\(escapeHTML(alt))\""
+                    let title = expandRaw(group(m, 3, ns))
+                    if !title.isEmpty { tag += " title=\"\(escapeHTML(title))\"" }
+                    tag += ">"
+                    return stash(tag, raw: rawFull)
+                }
+                if let ctx, !ctx.refs.isEmpty {
+                    t = replaceRegex(t, imgRefRegex) { m, ns in
+                        let rawFull = expandRaw(ns.substring(with: m.range))
+                        let alt = expandRaw(group(m, 1, ns))
+                        let refLabel = expandRaw(group(m, 2, ns))
+                        let key = ctx.normalizeLabel(refLabel.isEmpty ? alt : refLabel)
+                        guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
+                            return ns.substring(with: m.range)
+                        }
+                        var tag = "<img src=\"\(escapeHTML(safe))\" alt=\"\(escapeHTML(alt))\""
+                        if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
+                        tag += ">"
+                        return stash(tag, raw: rawFull)
+                    }
                 }
             }
-            t.append(ch)
-            pos += 1
-        }
 
-        // 4) 图片（行内式，先于链接）
-        let urlPat = "((?:[^()\\s]+|\\([^()\\s]*\\))+)"
-        t = replace(t, pattern: "!\\[([^\\]]*)\\]\\(" + urlPat + "(?:\\s+\"([^\"]*)\")?\\)") { m, ns in
-            let rawFull = expandRaw(ns.substring(with: m.range))
-            let alt = expandRaw(group(m, 1, ns))
-            let url = expandRaw(group(m, 2, ns))
-            guard let safe = sanitizeURL(url) else { return "![" + alt + "](" + url + ")" }
-            var tag = "<img src=\"\(escapeHTML(safe))\" alt=\"\(escapeHTML(alt))\""
-            let title = expandRaw(group(m, 3, ns))
-            if !title.isEmpty {
-                tag += " title=\"\(escapeHTML(title))\""
-            }
-            tag += ">"
-            return stash(tag, raw: rawFull)
-        }
-
-        // 4.5) 图片（引用式 ![alt][ref]）
-        if let ctx {
-            t = replace(t, pattern: "!\\[([^\\]]*)\\]\\[([^\\]]*)\\]") { m, ns in
-                let rawFull = expandRaw(ns.substring(with: m.range))
-                let alt = expandRaw(group(m, 1, ns))
-                let refLabel = expandRaw(group(m, 2, ns))
-                let key = ctx.normalizeLabel(refLabel.isEmpty ? alt : refLabel)
-                guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
-                    return ns.substring(with: m.range)
-                }
-                var tag = "<img src=\"\(escapeHTML(safe))\" alt=\"\(escapeHTML(alt))\""
-                if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
-                tag += ">"
-                return stash(tag, raw: rawFull)
-            }
-        }
-
-        // 5) 链接（行内式）
-        t = replace(t, pattern: "\\[([^\\]]+)\\]\\(" + urlPat + "(?:\\s+\"([^\"]*)\")?\\)") { m, ns in
-            let rawFull = expandRaw(ns.substring(with: m.range))
-            let label = group(m, 1, ns)
-            let url = expandRaw(group(m, 2, ns))
-            guard let safe = sanitizeURL(url) else { return "[" + label + "](" + url + ")" }
-            var tag = "<a href=\"\(escapeHTML(safe))\""
-            let title = expandRaw(group(m, 3, ns))
-            if !title.isEmpty {
-                tag += " title=\"\(escapeHTML(title))\""
-            }
-            // 链接文字也要吃行内标记：以前整段 escapeHTML，`[**重点**](url)` 会把星号原样显示
-            tag += ">\(inlineLabel(label))</a>"
-            return stash(tag, raw: rawFull)
-        }
-
-        // 5.5) 链接（引用式 [text][ref] 与 [text][]）
-        if let ctx {
-            t = replace(t, pattern: "(?<!!)\\[([^\\]]*)\\]\\[([^\\]]*)\\]") { m, ns in
+            t = replaceRegex(t, linkInlineRegex) { m, ns in
                 let rawFull = expandRaw(ns.substring(with: m.range))
                 let label = group(m, 1, ns)
-                let refLabel = expandRaw(group(m, 2, ns))
-                let key = ctx.normalizeLabel(refLabel.isEmpty ? expandRaw(label) : refLabel)
-                guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
-                    return ns.substring(with: m.range)
-                }
+                let url = expandRaw(group(m, 2, ns))
+                guard let safe = sanitizeURL(url) else { return "[" + label + "](" + url + ")" }
                 var tag = "<a href=\"\(escapeHTML(safe))\""
-                if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
+                let title = expandRaw(group(m, 3, ns))
+                if !title.isEmpty { tag += " title=\"\(escapeHTML(title))\"" }
                 tag += ">\(inlineLabel(label))</a>"
                 return stash(tag, raw: rawFull)
             }
-            // 5.6) 链接（快捷式 [ref]，仅当定义了同名引用时）
-            t = replace(t, pattern: "(?<!!)\\[([^\\]\\n]+)\\](?!\\(|\\[|:)") { m, ns in
-                let rawFull = expandRaw(ns.substring(with: m.range))
-                let label = group(m, 1, ns)
-                let key = ctx.normalizeLabel(expandRaw(label))
-                guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
-                    return ns.substring(with: m.range)
-                }
-                var tag = "<a href=\"\(escapeHTML(safe))\""
-                if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
-                tag += ">\(inlineLabel(label))</a>"
-                return stash(tag, raw: rawFull)
-            }
-        }
 
-        // 6) 脚注引用 [^id]
-        if let ctx {
-            t = replace(t, pattern: "\\[\\^([^\\]]+)\\]") { m, ns in
-                let rawFull = expandRaw(ns.substring(with: m.range))
-                let id = expandRaw(group(m, 1, ns))
-                guard let (num, occurrence) = ctx.resolveFootnote(id) else {
-                    return ns.substring(with: m.range)
+            if let ctx, !ctx.refs.isEmpty {
+                t = replaceRegex(t, linkRefRegex) { m, ns in
+                    let rawFull = expandRaw(ns.substring(with: m.range))
+                    let label = group(m, 1, ns)
+                    let refLabel = expandRaw(group(m, 2, ns))
+                    let key = ctx.normalizeLabel(refLabel.isEmpty ? expandRaw(label) : refLabel)
+                    guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
+                        return ns.substring(with: m.range)
+                    }
+                    var tag = "<a href=\"\(escapeHTML(safe))\""
+                    if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
+                    tag += ">\(inlineLabel(label))</a>"
+                    return stash(tag, raw: rawFull)
                 }
-                let refId = occurrence > 1 ? "fnref-\(num)-\(occurrence)" : "fnref-\(num)"
-                return stash("<sup class=\"footnote-ref\"><a href=\"#fn-\(num)\" id=\"\(refId)\">\(num)</a></sup>", raw: rawFull)
+                t = replaceRegex(t, linkShortcutRegex) { m, ns in
+                    let rawFull = expandRaw(ns.substring(with: m.range))
+                    let label = group(m, 1, ns)
+                    let key = ctx.normalizeLabel(expandRaw(label))
+                    guard let ref = ctx.refs[key], let safe = sanitizeURL(ref.url) else {
+                        return ns.substring(with: m.range)
+                    }
+                    var tag = "<a href=\"\(escapeHTML(safe))\""
+                    if let title = ref.title { tag += " title=\"\(escapeHTML(title))\"" }
+                    tag += ">\(inlineLabel(label))</a>"
+                    return stash(tag, raw: rawFull)
+                }
+            }
+
+            if let ctx, t.utf8.contains(0x5E) {
+                t = replaceRegex(t, fnRefRegex) { m, ns in
+                    let rawFull = expandRaw(ns.substring(with: m.range))
+                    let id = expandRaw(group(m, 1, ns))
+                    guard let (num, occurrence) = ctx.resolveFootnote(id) else {
+                        return ns.substring(with: m.range)
+                    }
+                    let refId = occurrence > 1 ? "fnref-\(num)-\(occurrence)" : "fnref-\(num)"
+                    return stash("<sup class=\"footnote-ref\"><a href=\"#fn-\(num)\" id=\"\(refId)\">\(num)</a></sup>", raw: rawFull)
+                }
             }
         }
 
@@ -1350,36 +1388,28 @@ enum MarkdownRenderer {
         t = escapeHTML(t)
 
         // 8) 自动链接
-        // 此时文本已经过 escapeHTML，URL 里的 & 变成了 &amp; —— 以前的字符类排除了 &，
-        // 导致 <https://a.com/x?a=1&b=2> 整条不识别、原样显示成尖括号文本。
-        t = replace(t, pattern: "&lt;((?:https?|mailto):[^\\s&]*(?:&amp;[^\\s&]*)*)&gt;") { m, ns in
-            let raw = expandRaw(group(m, 1, ns)).replacingOccurrences(of: "&amp;", with: "&")
-            guard let safe = sanitizeURL(raw) else { return ns.substring(with: m.range) }
-            return stash("<a href=\"\(escapeHTML(safe))\">\(escapeHTML(raw))</a>", raw: "<\(raw)>")
+        if hasLt {
+            t = replaceRegex(t, autoLinkRegex) { m, ns in
+                let raw = expandRaw(group(m, 1, ns)).replacingOccurrences(of: "&amp;", with: "&")
+                guard let safe = sanitizeURL(raw) else { return ns.substring(with: m.range) }
+                return stash("<a href=\"\(escapeHTML(safe))\">\(escapeHTML(raw))</a>", raw: "<\(raw)>")
+            }
         }
 
-        // 9) 粗斜体 / 粗体
-        t = replace(t, pattern: "\\*\\*\\*([^\\s*](?:[^*]*?[^\\s*])?)\\*\\*\\*") { m, ns in
-            "<strong><em>\(group(m, 1, ns))</em></strong>"
+        // 9–10) 粗斜体 / 粗体 / 斜体
+        if hasStar {
+            t = replaceRegex(t, boldItalicStarRegex) { m, ns in "<strong><em>\(group(m, 1, ns))</em></strong>" }
+            t = replaceRegex(t, boldStarRegex) { m, ns in "<strong>\(group(m, 1, ns))</strong>" }
+            t = replaceRegex(t, italicStarRegex) { m, ns in "<em>\(group(m, 1, ns))</em>" }
         }
-        t = replace(t, pattern: "(?<![A-Za-z0-9*])\\*\\*(?!\\s)([^\\n]+?)(?<!\\s)\\*\\*") { m, ns in
-            "<strong>\(group(m, 1, ns))</strong>"
-        }
-        t = replace(t, pattern: "(?<![A-Za-z0-9_])__(?!\\s)([^\\n]+?)(?<!\\s)__") { m, ns in
-            "<strong>\(group(m, 1, ns))</strong>"
-        }
-
-        // 10) 斜体
-        t = replace(t, pattern: "(?<![A-Za-z0-9_*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![A-Za-z0-9_*])") { m, ns in
-            "<em>\(group(m, 1, ns))</em>"
-        }
-        t = replace(t, pattern: "(?<![A-Za-z0-9_])_(?!\\s)([^_\\n]+?)(?<!\\s)_(?![A-Za-z0-9_])") { m, ns in
-            "<em>\(group(m, 1, ns))</em>"
+        if hasUnder {
+            t = replaceRegex(t, boldUnderRegex) { m, ns in "<strong>\(group(m, 1, ns))</strong>" }
+            t = replaceRegex(t, italicUnderRegex) { m, ns in "<em>\(group(m, 1, ns))</em>" }
         }
 
         // 11) 删除线
-        t = replace(t, pattern: "~~(?!\\s)([^\\n]+?)(?<!\\s)~~") { m, ns in
-            "<del>\(group(m, 1, ns))</del>"
+        if hasTilde {
+            t = replaceRegex(t, strikeRegex) { m, ns in "<del>\(group(m, 1, ns))</del>" }
         }
 
         return unstash(t)
@@ -1419,11 +1449,16 @@ enum MarkdownRenderer {
 
     static func replace(_ s: String, pattern: String, _ transform: (NSTextCheckingResult, NSString) -> String) -> String {
         guard let re = regex(pattern) else { return s }
+        return replaceRegex(s, re, transform)
+    }
+
+    private static func replaceRegex(_ s: String, _ re: NSRegularExpression, _ transform: (NSTextCheckingResult, NSString) -> String) -> String {
         let ns = s as NSString
         let full = NSRange(location: 0, length: ns.length)
         let matches = re.matches(in: s, range: full)
         guard !matches.isEmpty else { return s }
         var result = ""
+        result.reserveCapacity(s.count + matches.count * 16)
         var cursor = 0
         for m in matches {
             if m.range.location < cursor { continue }
@@ -1436,12 +1471,26 @@ enum MarkdownRenderer {
     }
 
     static func escapeHTML(_ s: String) -> String {
-        var r = s
-        r = r.replacingOccurrences(of: "&", with: "&amp;")
-        r = r.replacingOccurrences(of: "<", with: "&lt;")
-        r = r.replacingOccurrences(of: ">", with: "&gt;")
-        r = r.replacingOccurrences(of: "\"", with: "&quot;")
-        return r
+        var needsEscape = false
+        for b in s.utf8 {
+            if b == 0x26 || b == 0x3C || b == 0x3E || b == 0x22 {
+                needsEscape = true
+                break
+            }
+        }
+        guard needsEscape else { return s }
+        var out = ""
+        out.reserveCapacity(s.count + 16)
+        for ch in s {
+            switch ch {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&quot;"
+            default: out.append(ch)
+            }
+        }
+        return out
     }
 
     static func sanitizeURL(_ url: String) -> String? {
@@ -1547,11 +1596,16 @@ enum MarkdownRenderer {
     /// 行内标记剥离（供大纲显示）：粗体/斜体/代码/链接/图片 → 纯文本
     static func plainInline(_ s: String) -> String {
         var t = inline(s, ctx: nil)
-        t = t.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        t = t.replacingOccurrences(of: "&lt;", with: "<")
-        t = t.replacingOccurrences(of: "&gt;", with: ">")
-        t = t.replacingOccurrences(of: "&quot;", with: "\"")
-        t = t.replacingOccurrences(of: "&amp;", with: "&")
+        if t.utf8.contains(0x3C) {
+            let ns = t as NSString
+            t = htmlTagStripRegex.stringByReplacingMatches(in: t, options: [], range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        }
+        if t.utf8.contains(0x26) {
+            t = t.replacingOccurrences(of: "&lt;", with: "<")
+            t = t.replacingOccurrences(of: "&gt;", with: ">")
+            t = t.replacingOccurrences(of: "&quot;", with: "\"")
+            t = t.replacingOccurrences(of: "&amp;", with: "&")
+        }
         return t.trimmingCharacters(in: .whitespaces)
     }
 
@@ -1563,25 +1617,27 @@ enum MarkdownRenderer {
         var count = 0
         var inWord = false
         for scalar in text.unicodeScalars {
-            if isCJK(scalar) {
+            let v = scalar.value
+            if v < 0x80 {
+                // ASCII 快路径：零 CharacterSet 桥接
+                if (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) {
+                    if !inWord { count += 1; inWord = true }
+                } else {
+                    inWord = false
+                }
+            } else if (v >= 0x4E00 && v <= 0x9FFF)
+                        || (v >= 0x3400 && v <= 0x4DBF)
+                        || (v >= 0xF900 && v <= 0xFAFF)
+                        || (v >= 0x3040 && v <= 0x30FF)
+                        || (v >= 0xAC00 && v <= 0xD7AF) {
                 count += 1
                 inWord = false
-            } else if CharacterSet.alphanumerics.contains(scalar) {
+            } else if scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
                 if !inWord { count += 1; inWord = true }
             } else {
                 inWord = false
             }
         }
         return count
-    }
-
-    private static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF,
-             0x3040...0x30FF, 0xAC00...0xD7AF:
-            return true
-        default:
-            return false
-        }
     }
 }

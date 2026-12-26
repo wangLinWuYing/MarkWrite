@@ -94,9 +94,8 @@ final class Autosave {
         writeGeneration[id, default: 0] += 1
         stateLock.unlock()
         let target = recoveryFile ?? fileURL(for: id)
-        // 同步等在这条队列上：等的是「之前排进去的写入先做完」，否则删完之后写入才落地，
-        // 草稿又冒出来。一次写入几毫秒，只在保存 / 换文档时走。
-        ioQueue.sync {
+        // 串行队列异步删除：writeGeneration 已同步递增作废排队写入，串行顺序保证先于它进队的写入先完成再删，不阻塞主线程 ⌘S
+        ioQueue.async {
             try? FileManager.default.removeItem(at: target)
         }
     }

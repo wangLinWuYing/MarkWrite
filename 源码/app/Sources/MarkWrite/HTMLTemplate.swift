@@ -60,8 +60,7 @@ enum HTMLTemplate {
         return wrapPage(title: title, body: body, style: style, scripts: "")
     }
 
-    /// 预览壳：空页面 + 内联运行时（含 KaTeX / Mermaid 资源），渲染结果通过 __mw.render 注入
-    static func previewShell() -> String {
+    private static let cachedPreviewShell: String = {
         var style = css
         if let katexCSS = MwAssets.shared.katexCSS {
             style += "\n" + katexCSS
@@ -75,6 +74,11 @@ enum HTMLTemplate {
         }
         scripts += "<script>\n" + runtimeJS + "\n</script>"
         return wrapPage(title: "预览", body: "", style: style, scripts: scripts, bodyClass: "mw-preview")
+    }()
+
+    /// 预览壳：空页面 + 内联运行时（含 KaTeX / Mermaid 资源），渲染结果通过 __mw.render 注入
+    static func previewShell() -> String {
+        cachedPreviewShell
     }
 
     private static func wrapPage(title: String, body: String, style: String, scripts: String,
@@ -124,6 +128,8 @@ enum HTMLTemplate {
               var mathNodes = document.querySelectorAll('#content .mw-math, #content .mw-math-block');
               for (var i = 0; i < mathNodes.length; i++) {
                 var node = mathNodes[i];
+                if (node.dataset.mwRendered) continue;
+                node.dataset.mwRendered = '1';
                 var tex = node.getAttribute('data-tex') || '';
                 var display = node.classList.contains('mw-math-display') || node.classList.contains('mw-math-block');
                 try {
@@ -132,7 +138,14 @@ enum HTMLTemplate {
               }
             }
           } catch (err) { }
-          var diagrams = document.querySelectorAll('#content .mermaid');
+          var allDiagrams = document.querySelectorAll('#content .mermaid');
+          var diagrams = [];
+          for (var dIdx = 0; dIdx < allDiagrams.length; dIdx++) {
+            if (!allDiagrams[dIdx].dataset.mwRendered) {
+              allDiagrams[dIdx].dataset.mwRendered = '1';
+              diagrams.push(allDiagrams[dIdx]);
+            }
+          }
           if (window.mermaid && diagrams.length > 0) {
             try {
               if (typeof mermaid.initialize === 'function' && !MW._mermaidReady) {
@@ -191,14 +204,16 @@ enum HTMLTemplate {
         return list;
       };
 
-      // 仅含叶级锚点：ul/ol/blockquote/table 等容器的 bottom 等于最末子项的 bottom，
-      // 与子项混排会破坏 bottom 单调递增，导致 lineAtTop 二分跳回容器顶部。
+      // 仅含叶级锚点：O(N) 栈过滤（替代 O(N²) 逐节点 querySelector）
       MW.leafAnchors = function () {
         if (MW._leafAnchors) return MW._leafAnchors;
         var all = MW.anchors();
         var leaves = [];
         for (var i = 0; i < all.length; i++) {
-          if (!all[i].el.querySelector('[data-src-line]')) leaves.push(all[i]);
+          var el = all[i].el;
+          var next = (i + 1 < all.length) ? all[i + 1].el : null;
+          if (next && el.contains(next)) continue;
+          leaves.push(all[i]);
         }
         MW._leafAnchors = leaves.length ? leaves : all;
         return MW._leafAnchors;
@@ -357,28 +372,72 @@ enum HTMLTemplate {
         MW._suppressTimer = setTimeout(function () { MW._suppress = false; }, ms);
       };
 
+      MW.morphChildren = function (el, html) {
+        if (!el.firstChild || !html) {
+          el.innerHTML = html;
+          return;
+        }
+        var tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        var newNodes = Array.prototype.slice.call(tmp.childNodes);
+        var oldNodes = Array.prototype.slice.call(el.childNodes);
+        var common = Math.min(oldNodes.length, newNodes.length);
+        var prefix = 0;
+        while (prefix < common) {
+          var o = oldNodes[prefix], n = newNodes[prefix];
+          if (o.nodeType === n.nodeType &&
+              ((o.nodeType === 1 && o.dataset && o.dataset.mwRaw === n.outerHTML) ||
+               (o.nodeType === 3 && o.nodeValue === n.nodeValue))) {
+            prefix += 1;
+          } else {
+            break;
+          }
+        }
+        var oldEnd = oldNodes.length - 1;
+        var newEnd = newNodes.length - 1;
+        while (oldEnd >= prefix && newEnd >= prefix) {
+          var o2 = oldNodes[oldEnd], n2 = newNodes[newEnd];
+          if (o2.nodeType === n2.nodeType &&
+              ((o2.nodeType === 1 && o2.dataset && o2.dataset.mwRaw === n2.outerHTML) ||
+               (o2.nodeType === 3 && o2.nodeValue === n2.nodeValue))) {
+            oldEnd -= 1;
+            newEnd -= 1;
+          } else {
+            break;
+          }
+        }
+        var anchor = (oldEnd + 1 < oldNodes.length) ? oldNodes[oldEnd + 1] : null;
+        for (var r = prefix; r <= oldEnd; r++) {
+          el.removeChild(oldNodes[r]);
+        }
+        for (var a = prefix; a <= newEnd; a++) {
+          var ins = newNodes[a];
+          if (ins.nodeType === 1) ins.dataset.mwRaw = ins.outerHTML;
+          el.insertBefore(ins, anchor);
+        }
+      };
+
       MW.render = function (html) {
         var el = document.getElementById('content');
         if (!el) return;
         MW._lastHTML = html;
-        // 用「可滚动高度」做比例：除以 scrollHeight 会在长文/短文之间整体漂移
         var max = document.documentElement.scrollHeight - window.innerHeight;
         var ratio = (max > 8) ? (window.scrollY / max) : 0;
         MW.suppressScroll(180);
-        el.innerHTML = html;
-        // 内容换了，滚动锚点表必须整张作废（否则二分拿到的是上一版 DOM 的节点）
+        MW.morphChildren(el, html);
+        if (el.children.length > 0 && !el.children[0].dataset.mwRaw) {
+          for (var c = 0; c < el.children.length; c++) {
+            if (!el.children[c].dataset.mwRaw) el.children[c].dataset.mwRaw = el.children[c].outerHTML;
+          }
+        }
         MW._anchors = null;
         MW._leafAnchors = null;
         MW.enhance();
         MW.postprocess().then(function () {
-          // Mermaid / KaTeX 把节点换成新内容后锚点元素还在原位，但尺寸变了，重新取一次更稳
           MW._anchors = null;
           MW._leafAnchors = null;
           var max2 = document.documentElement.scrollHeight - window.innerHeight;
           if (max2 > 8) {
-            // 这一步也是程序滚动：postprocess 可能拖到几百毫秒（图表多的时候更久），
-            // 上面那 180ms 早过期了。不重新压一次，滚动事件会被当成用户操作回传，
-            // 编辑器随之跳到「视口顶部那一行」—— 打字时预览每刷新一次，正文就往下窜一段。
             MW.suppressScroll(200);
             window.scrollTo(0, Math.min(max2, Math.max(0, ratio * max2)));
           }
@@ -402,8 +461,10 @@ enum HTMLTemplate {
         // 切一次深浅色，每个窗口都全文重建 + KaTeX 重排一遍，几万字的稿子会明显顿一下。
         if (changed && MW._lastHTML && window.mermaid &&
             document.querySelector('#content .mermaid')) {
-          // Mermaid 已渲染的图不会自动换肤：整体重渲染一次
+          // Mermaid 已渲染的图不会自动换肤：清空内容并整体重渲染一次
           MW._mermaidReady = false;
+          var contentEl = document.getElementById('content');
+          if (contentEl) contentEl.innerHTML = '';
           MW.render(MW._lastHTML);
         }
       };

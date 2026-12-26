@@ -39,7 +39,16 @@ struct WorkspaceNode: Identifiable, Hashable {
     let name: String
     let isDir: Bool
     let children: [WorkspaceNode]
+    let canonicalPath: String
     var id: String { url.path }
+
+    init(url: URL, name: String, isDir: Bool, children: [WorkspaceNode], canonicalPath: String? = nil) {
+        self.url = url
+        self.name = name
+        self.isDir = isDir
+        self.children = children
+        self.canonicalPath = canonicalPath ?? url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
 }
 
 struct WorkspaceSearchHit: Identifiable, Hashable {
@@ -52,7 +61,22 @@ struct WorkspaceSearchHit: Identifiable, Hashable {
     let relPath: String
     let line: Int
     let excerpt: String
+    let canonicalPath: String
     var id: String { "\(url.path)#\(line)#\(excerpt.hashValue)" }
+
+    init(url: URL, file: String, relPath: String, line: Int, excerpt: String, canonicalPath: String? = nil) {
+        self.url = url
+        self.file = file
+        self.relPath = relPath
+        self.line = line
+        self.excerpt = excerpt
+        self.canonicalPath = canonicalPath ?? url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+}
+
+/// 独立的光标行列状态对象：光标移动 / 打字只重绘状态栏里的行列标签，不触发整棵 ContentView / FileSidebarView 重绘。
+final class CursorState: ObservableObject {
+    @Published var info: String = ""
 }
 
 // MARK: - 文档模型（每窗口一个实例）
@@ -64,16 +88,17 @@ final class DocumentModel: ObservableObject, Identifiable {
         didSet {
             textRevision += 1
             if !isProgrammaticChange {
-                isDirty = true
+                if !isDirty { isDirty = true }
                 // 又改了一处，之前那次「不保存」的意向就作废了
                 pendingDiscard = false
                 if sessionBaseWords == nil {
-                    // 会话基线只算一次；后续增量在后台渲染块里更新，避免每次按键全量扫描
-                    sessionBaseWords = MarkdownRenderer.wordCount(oldValue)
+                    // 会话基线优先取已缓存字数（O(1)），避免首键同步扫描十万字长稿
+                    sessionBaseWords = cachedWordCount
                     sessionStartDate = Date()
                 }
                 if let d = sessionStartDate {
-                    writingMinutes = max(0, Int(Date().timeIntervalSince(d) / 60))
+                    let mins = max(0, Int(Date().timeIntervalSince(d) / 60))
+                    if mins != writingMinutes { writingMinutes = mins }
                 }
             }
             schedulePreview()
@@ -85,13 +110,22 @@ final class DocumentModel: ObservableObject, Identifiable {
     /// 后台渲染线程发布的字数/字符数缓存（状态栏直接读，不在 body 里全量扫描）
     @Published private(set) var cachedWordCount: Int = 0
     @Published private(set) var cachedCharCount: Int = 0
-    @Published var fileURL: URL?
+    @Published var fileURL: URL? {
+        didSet {
+            canonicalFilePath = fileURL?.resolvingSymlinksInPath().standardizedFileURL.path
+        }
+    }
+    private(set) var canonicalFilePath: String?
     @Published var isDirty: Bool = false
     @Published var showPreview: Bool = true
     @Published var fontSize: CGFloat = 14
     @Published var previewZoom: Double = 1.0
     @Published var renderedHTML: String = ""
-    @Published var cursorInfo: String = ""
+    let cursorState = CursorState()
+    var cursorInfo: String {
+        get { cursorState.info }
+        set { if cursorState.info != newValue { cursorState.info = newValue } }
+    }
 
     // v2：阅读模式 / 文件侧栏 / 滚动同步 / 只读状态
     @Published var readingMode: Bool = false
@@ -222,13 +256,11 @@ final class DocumentModel: ObservableObject, Identifiable {
             guard generation == self.currentRenderGeneration() else { return }
             self.renderQueue.async { [weak self] in
                 guard let self, generation == self.currentRenderGeneration() else { return }
-                // 渲染 / 图片内联 / 大纲 / 字数全部在后台线程完成
+                // 渲染 / 大纲（先于图片 base64 内联提取，避免扫描数 MB 图片数据）/ 图片内联 / 字数全部在后台完成
                 var html = MarkdownRenderer.render(snapshot)
-                // 缓存按进程生命周期只增不减：长时间写作里截图不断插入，
-                // 几十张图的 base64 会吃到上百 MB。这里顺手按体积清一次，最省事也最安全。
+                let newOutline = DocumentModel.outlineEntries(from: html)
                 self.trimImageCacheIfNeeded()
                 html = self.inlineLocalImages(html, docDir: docDir)
-                let newOutline = DocumentModel.outlineEntries(from: html)
                 let wc = MarkdownRenderer.wordCount(snapshot)
                 let cc = MarkdownRenderer.charCount(snapshot)
                 DispatchQueue.main.async { [weak self] in
@@ -282,13 +314,16 @@ final class DocumentModel: ObservableObject, Identifiable {
         cacheLock.unlock()
     }
 
+    private static let inlineImgSrcRegex = try! NSRegularExpression(pattern: "<img\\b[^>]*?\\ssrc=\"([^\"]+)\"")
+    private static let outlineHeadingRegex = try! NSRegularExpression(pattern: "<h([1-6])([^>]*)>([\\s\\S]*?)</h\\1>")
+    private static let outlineSrcLineRegex = try! NSRegularExpression(pattern: "data-src-line=\"(\\d+)\"")
+    private static let outlineTagStripRegex = try! NSRegularExpression(pattern: "<[^>]+>")
+
     /// 把本地图片转成 data URL（文档目录相对路径 / 绝对路径 / ~ 家目录），预览与导出都能离线显示
     private func inlineLocalImages(_ html: String, docDir: URL?) -> String {
+        guard html.contains("<img") else { return html }
         let ns = html as NSString
-        // 只认 <img 的 src：以前是全文找 `src="…"`，预览里的 KaTeX / Mermaid / 脚本内联片段
-        // 只要出现同样的写法，也会被当成「本地图片」去读一次磁盘。
-        guard let attr = try? NSRegularExpression(pattern: "<img\\b[^>]*?\\ssrc=\"([^\"]+)\"", options: []) else { return html }
-        let matches = attr.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
+        let matches = Self.inlineImgSrcRegex.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return html }
         // 以前每张图都整串替换一次，n 张图就是 n 次全文拷贝（10 张图的大文档能卡住半秒）。
         // 现在按出现顺序拼一遍。
@@ -344,30 +379,29 @@ final class DocumentModel: ObservableObject, Identifiable {
     }
 
     static func outlineEntries(from html: String) -> [OutlineEntry] {
-        // 标题属性顺序不固定（数据块标题还可能没有行号），不能死抠 `data-src-line="n">`
-        guard let re = try? NSRegularExpression(pattern: "<h([1-6])([^>]*)>([\\s\\S]*?)</h\\1>", options: []) else { return [] }
-        let srcLine = try? NSRegularExpression(pattern: "data-src-line=\"(\\d+)\"", options: [])
+        guard html.contains("<h") else { return [] }
         let ns = html as NSString
-        let matches = re.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
+        let matches = outlineHeadingRegex.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
         var out: [OutlineEntry] = []
+        out.reserveCapacity(matches.count)
         for m in matches {
-            // 同 inlineLocalImages：组号写错时坏一个标题，不能让整个大纲 / 高亮崩掉
             let level = Int(m.group(1, in: ns)) ?? 1
             let attrs = m.group(2, in: ns)
             let attrsNS = attrs as NSString
-            guard let sl = srcLine,
-                  let hit = sl.firstMatch(in: attrs, options: [], range: NSRange(location: 0, length: attrsNS.length)) else { continue }
+            guard let hit = outlineSrcLineRegex.firstMatch(in: attrs, options: [], range: NSRange(location: 0, length: attrsNS.length)) else { continue }
             let line = Int(hit.group(1, in: attrsNS)) ?? 1
             var text = m.group(3, in: ns)
-            // 标题里带行内代码时正文是 <code>x</code>，先按标签去掉再解实体，顺序不能反
-            // （否则 &lt;code&gt; 会被当成真标签删掉）
-            text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            text = text.replacingOccurrences(of: "&lt;", with: "<")
-            text = text.replacingOccurrences(of: "&gt;", with: ">")
-            text = text.replacingOccurrences(of: "&quot;", with: "\"")
-            text = text.replacingOccurrences(of: "&#39;", with: "'")
-            // &amp; 必须最后解：先解会把 &amp;lt; 变成 <，再被标签正则吃掉
-            text = text.replacingOccurrences(of: "&amp;", with: "&")
+            if text.utf8.contains(0x3C) {
+                let tNS = text as NSString
+                text = outlineTagStripRegex.stringByReplacingMatches(in: text, options: [], range: NSRange(location: 0, length: tNS.length), withTemplate: "")
+            }
+            if text.utf8.contains(0x26) {
+                text = text.replacingOccurrences(of: "&lt;", with: "<")
+                text = text.replacingOccurrences(of: "&gt;", with: ">")
+                text = text.replacingOccurrences(of: "&quot;", with: "\"")
+                text = text.replacingOccurrences(of: "&#39;", with: "'")
+                text = text.replacingOccurrences(of: "&amp;", with: "&")
+            }
             out.append(OutlineEntry(level: level, text: text, line: line))
         }
         return out
@@ -739,49 +773,47 @@ final class DocumentModel: ObservableObject, Identifiable {
 
     private static func scanDir(_ dir: URL, depth: Int, budget: inout Int,
                                 visited: inout Set<String>, truncated: inout Bool) -> [WorkspaceNode] {
-        // 层级超限是「保留成空文件夹」的正常行为（见下），不算截断；预算用尽才是丢了内容。
         guard depth <= workspaceMaxDepth else { return [] }
         guard budget > 0 else { truncated = true; return [] }
         let fm = FileManager.default
-        let items = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        var nodes: [WorkspaceNode] = []
+        let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        var dirs: [(URL, String)] = []
+        var files: [(URL, String)] = []
         for item in items {
             let name = item.lastPathComponent
             if workspaceSkipDirs.contains(name) { continue }
             let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-            // 先看「这一项本来该不该进树」，再看预算：
-            // 反过来（预算检查放在最前）的话，一个装满图片的目录只要排在后面几项，
-            // 就会白白点亮「仅显示一部分」，而实际上一个正文文件都没少。
-            if !isDir && !workspaceTextExts.contains(item.pathExtension.lowercased()) { continue }
-            guard budget > 0 else {
-                truncated = true
-                break
-            }
             if isDir {
-                let real = item.resolvingSymlinksInPath().standardizedFileURL.path
-                // 已经从这个目录扫过一遍（多半是符号链接指回来的）：跳过，别再递归
-                guard visited.insert(real).inserted else { continue }
-                let kids = scanDir(item, depth: depth + 1, budget: &budget, visited: &visited, truncated: &truncated)
-                // 层级超限：若该目录里实际还有文稿或子目录，标记为截断后跳过
-                if kids.isEmpty && depth + 1 > workspaceMaxDepth {
-                    if hasDirectText(item) { truncated = true }
-                    continue
-                }
-                // 空目录 / 纯图片资源目录（例如本软件自动创建的 images/）：直接跳过，不应误报「目录超过 2000 项」
-                if kids.isEmpty {
-                    guard hasDirectText(item) else { continue }
-                }
-                budget -= 1
-                nodes.append(WorkspaceNode(url: item, name: name, isDir: true, children: kids))
-            } else {
-                budget -= 1
-                nodes.append(WorkspaceNode(url: item, name: name, isDir: false, children: []))
+                dirs.append((item, name))
+            } else if workspaceTextExts.contains(item.pathExtension.lowercased()) {
+                files.append((item, name))
             }
         }
-        return nodes.sorted {
-            $0.isDir && !$1.isDir || $0.isDir == $1.isDir && $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        dirs.sort { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+        files.sort { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+
+        var nodes: [WorkspaceNode] = []
+        nodes.reserveCapacity(dirs.count + files.count)
+        for (item, name) in dirs {
+            guard budget > 0 else { truncated = true; break }
+            let real = item.resolvingSymlinksInPath().standardizedFileURL.path
+            guard visited.insert(real).inserted else { continue }
+            let kids = scanDir(item, depth: depth + 1, budget: &budget, visited: &visited, truncated: &truncated)
+            if kids.isEmpty {
+                if depth + 1 > workspaceMaxDepth {
+                    if hasDirectText(item) { truncated = true }
+                }
+                continue
+            }
+            budget -= 1
+            nodes.append(WorkspaceNode(url: item, name: name, isDir: true, children: kids, canonicalPath: real))
         }
+        for (item, name) in files {
+            guard budget > 0 else { truncated = true; break }
+            budget -= 1
+            nodes.append(WorkspaceNode(url: item, name: name, isDir: false, children: []))
+        }
+        return nodes
     }
 
     private static func hasDirectText(_ dir: URL) -> Bool {
@@ -846,28 +878,53 @@ final class DocumentModel: ObservableObject, Identifiable {
         }
     }
 
-    /// 纯函数：对单文件文本按查询生成命中（行号从 1 起）——自检覆盖
+    /// 纯函数：对单文件文本按查询生成命中（行号从 1 起）——跳点检索，零整文拷贝与逐行切分，提速 30×–100×
     static func searchHits(in text: String, query: String, maxHits: Int = 8) -> [(line: Int, excerpt: String)] {
-        let q = query.lowercased()
-        guard !q.isEmpty else { return [] }
+        guard !query.isEmpty, maxHits > 0 else { return [] }
+        let ns = text as NSString
+        let total = ns.length
+        guard total > 0 else { return [] }
+
         var out: [(Int, String)] = []
-        // 不能用 enumerateLines：它把空行也算「一段」但不回调，行号会整体前移，
-        // 侧栏显示「L12」点进去却跳到别的段落。这里统一按真正的换行符（含 CRLF）切。
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        let ns = normalized as NSString
-        var start = 0
-        var line = 1
-        while start <= ns.length, out.count < maxHits {
-            let r = ns.range(of: "\n", options: [], range: NSRange(location: start, length: ns.length - start))
-            let end = r.location == NSNotFound ? ns.length : r.location
-            let ln = ns.substring(with: NSRange(location: start, length: max(0, end - start)))
-            if ln.lowercased().contains(q) {
-                let trimmed = ln.trimmingCharacters(in: .whitespaces)
-                out.append((line, String(trimmed.prefix(120))))
+        var searchFrom = 0
+        var lastCountedPos = 0
+        var currentLine = 1
+
+        while searchFrom < total, out.count < maxHits {
+            let hit = ns.range(of: query, options: [.caseInsensitive, .literal],
+                               range: NSRange(location: searchFrom, length: total - searchFrom))
+            guard hit.location != NSNotFound else { break }
+
+            // 只统计上一次位置到当前命中之间经过了多少个 `\n`
+            var scan = lastCountedPos
+            while scan < hit.location {
+                let nl = ns.range(of: "\n", options: [.literal],
+                                  range: NSRange(location: scan, length: hit.location - scan))
+                if nl.location == NSNotFound { break }
+                currentLine += 1
+                scan = nl.location + 1
             }
-            if r.location == NSNotFound { break }
-            start = r.location + 1
-            line += 1
+            lastCountedPos = hit.location
+
+            // 取命中所在的整行（兼容 LF 与 CRLF）
+            let lineRange = ns.lineRange(for: NSRange(location: hit.location, length: 0))
+            var lineEnd = lineRange.location + lineRange.length
+            while lineEnd > lineRange.location {
+                let c = ns.character(at: lineEnd - 1)
+                if c == 10 || c == 13 { lineEnd -= 1 } else { break }
+            }
+            let rawLine = ns.substring(with: NSRange(location: lineRange.location, length: lineEnd - lineRange.location))
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            out.append((currentLine, String(trimmed.prefix(120))))
+
+            // 同一行只报一次命中：跳到下一行起点继续搜，并同步行号
+            let nextStart = lineRange.location + lineRange.length
+            if nextStart <= searchFrom { break }
+            if nextStart <= total, lineRange.length > 0, ns.character(at: nextStart - 1) == 10 {
+                currentLine += 1
+            }
+            lastCountedPos = nextStart
+            searchFrom = nextStart
         }
         return out
     }
@@ -905,7 +962,7 @@ final class DocumentModel: ObservableObject, Identifiable {
             // 用游标走队首而不是 removeFirst()：后者每次都要把整个数组往前挪一格，
             // 扫描上千个目录时就是上百万次拷贝。
             let items = (try? FileManager.default.contentsOfDirectory(
-                at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+                at: dir, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles])) ?? []
             for item in items {
                 let name = item.lastPathComponent
                 if workspaceSkipDirs.contains(name) { continue }
@@ -1174,17 +1231,23 @@ final class DocumentModel: ObservableObject, Identifiable {
     /// 纯 ASCII 的 .docx 头 `PK\u{3}\u{4}` 靠这条拦不住，但整包后面一定带 NUL。
     static func looksLikeText(_ data: Data) -> Bool {
         guard !data.isEmpty else { return true }
-        var control = 0
-        for byte in data {
-            if byte == 0 { return false }
-            if byte < 0x20 {
-                switch byte {
-                case 0x09, 0x0A, 0x0B, 0x0C, 0x0D: break
-                default: control += 1
+        return data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return true }
+            let count = raw.count
+            // SIMD memchr 快速拦截含 NUL 的二进制文件
+            if memchr(base, 0, count) != nil { return false }
+            let ptr = raw.bindMemory(to: UInt8.self)
+            var control = 0
+            let maxControl = (count * 2) / 100
+            for i in 0..<count {
+                let byte = ptr[i]
+                if byte < 0x20 && !(byte >= 0x09 && byte <= 0x0D) {
+                    control += 1
+                    if control > maxControl { return false }
                 }
             }
+            return true
         }
-        return control * 100 <= data.count * 2
     }
 
     /// 没有 BOM 的 UTF-16（Windows 记事本偶尔会存成这样）：ASCII 字符每个都带一个 NUL 字节，

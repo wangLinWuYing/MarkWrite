@@ -41,7 +41,6 @@ struct ContentView: View {
         .onChange(of: model.isDirty) { _ in WindowManager.shared.refreshTitle(for: model) }
         .onChange(of: model.fileURL) { _ in
             WindowManager.shared.refreshTitle(for: model)
-            model.refreshSidebar()
         }
     }
 
@@ -115,10 +114,8 @@ struct StatusBarView: View {
                     .background(Capsule().fill(Color.orange.opacity(0.14)))
                     .foregroundColor(.orange)
             }
-            if !model.cursorInfo.isEmpty && !model.readingMode {
-                Text(model.cursorInfo)
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
+            if !model.readingMode {
+                CursorReadoutLabel(cursorState: model.cursorState)
             }
             Spacer()
             Text("\(model.cachedWordCount) 字 · \(model.cachedCharCount) 字符 · 约 \(readingMinutes) 分钟")
@@ -137,6 +134,18 @@ struct StatusBarView: View {
         .padding(.horizontal, 12)
         .frame(height: 26)
         .background(.bar)
+    }
+}
+
+private struct CursorReadoutLabel: View {
+    @ObservedObject var cursorState: CursorState
+
+    var body: some View {
+        if !cursorState.info.isEmpty {
+            Text(cursorState.info)
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+        }
     }
 }
 

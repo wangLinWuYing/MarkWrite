@@ -206,41 +206,43 @@ struct EditorView: NSViewRepresentable {
             needsDisplay = true
         }
 
-        private func lineNumberAttrs() -> [NSAttributedString.Key: Any] {
-            [.font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-             .foregroundColor: NSColor.secondaryLabelColor]
-        }
+        private static let cachedLineNumberAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
 
         private func drawLineNumbers() {
             guard let lm = layoutManager, let tc = textContainer else { return }
-            let ns = string as NSString
+            let ns: NSString = textStorage?.mutableString ?? (string as NSString)
+            let attrs = Self.cachedLineNumberAttrs
             guard ns.length > 0 else {
-                // 空文档也要画「1」，位置跟正文行号同一套算法（以前写死 x=34，换字号 / 列宽就错位）
                 let num = "1"
-                let size = (num as NSString).size(withAttributes: lineNumberAttrs())
+                let size = (num as NSString).size(withAttributes: attrs)
                 let x = max(2, gutterWidth - 10 - size.width)
-                num.draw(at: NSPoint(x: x, y: textContainerInset.height + 2), withAttributes: lineNumberAttrs())
+                num.draw(at: NSPoint(x: x, y: textContainerInset.height + 2), withAttributes: attrs)
                 return
             }
             let visibleGlyphs = lm.glyphRange(forBoundingRect: visibleRect, in: tc)
             guard visibleGlyphs.length > 0 else { return }
-            // 逐个「行片段」走：自动折行的后续片段字符位置不在硬换行行首，靠它就能判断该不该画编号。
-            // 以前每个片段都把行号 +1，折一行就多一个号；起始行号也是从第 0 个字符一个个数过来的，长文滚动很慢。
+            let gWidth = gutterWidth
+            let insetH = textContainerInset.height
             var glyph = visibleGlyphs.location
             let endGlyph = visibleGlyphs.location + visibleGlyphs.length
             while glyph < endGlyph {
                 var fragGlyphRange = NSRange(location: 0, length: 0)
                 let fragRect = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &fragGlyphRange)
                 let fragCharIndex = lm.characterIndexForGlyph(at: glyph)
-                let logicalStart = ns.lineRange(for: NSRange(location: fragCharIndex, length: 0)).location
-                if fragCharIndex == logicalStart {
-                    let lineNumber = lineNumberAt?(logicalStart) ?? 1
+                // O(1) 行首判断：首字符或前一 UTF-16 单元是 LF/CR
+                let isLogicalLineStart = fragCharIndex == 0
+                    || ns.character(at: fragCharIndex - 1) == 10
+                    || ns.character(at: fragCharIndex - 1) == 13
+                if isLogicalLineStart {
+                    let lineNumber = lineNumberAt?(fragCharIndex) ?? 1
                     let num = String(lineNumber)
-                    let size = (num as NSString).size(withAttributes: lineNumberAttrs())
-                    let y = fragRect.minY + textContainerInset.height
-                    // 右对齐到文字左边留 10pt；列宽不够时贴左画，至少不出现负数坐标把数字裁掉
-                    let x = max(2, gutterWidth - 10 - size.width)
-                    num.draw(at: NSPoint(x: x, y: y + (fragRect.height - size.height) / 2), withAttributes: lineNumberAttrs())
+                    let size = (num as NSString).size(withAttributes: attrs)
+                    let y = fragRect.minY + insetH
+                    let x = max(2, gWidth - 10 - size.width)
+                    num.draw(at: NSPoint(x: x, y: y + (fragRect.height - size.height) / 2), withAttributes: attrs)
                 }
                 glyph = max(fragGlyphRange.upperBound, glyph + 1)
             }
@@ -248,11 +250,11 @@ struct EditorView: NSViewRepresentable {
 
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
-            if showLineNumbers {
+            if showLineNumbers && dirtyRect.minX <= gutterWidth + 2 {
                 drawLineNumbers()
             }
             guard focusMode, isEditable else { return }
-            let ns = string as NSString
+            let ns: NSString = textStorage?.mutableString ?? (string as NSString)
             guard ns.length > 0 else { return }
             let paraRange = ns.paragraphRange(for: selectedRange())
             guard let lm = layoutManager, let tc = textContainer else { return }
@@ -451,7 +453,7 @@ struct EditorView: NSViewRepresentable {
         func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
             pendingEdit = (affectedCharRange,
                            (replacementString ?? "").utf16.count,
-                           (textView.string as NSString).length)
+                           textView.textStorage?.length ?? (textView.string as NSString).length)
             return true
         }
 
@@ -522,7 +524,7 @@ struct EditorView: NSViewRepresentable {
             guard let tv = notification.object as? NSTextView else { return }
             // 组合态里候选窗上下移动也会改选区，这时不要更新状态栏、更不要滚动视口
             guard !tv.hasMarkedText() else { return }
-            let ns = tv.string as NSString
+            let ns: NSString = tv.textStorage?.mutableString ?? (tv.string as NSString)
             let sel = tv.selectedRange()
             let loc = min(sel.location, ns.length)
             let line = lineNumber(forCharacter: loc)
@@ -666,20 +668,32 @@ struct EditorView: NSViewRepresentable {
             return NSRange(location: start, length: max(0, end - start))
         }
 
-        /// 全文重建围栏配对表。
-        /// 以前这里把「所有长得像标记的行」都收进来，再按条数奇偶判内外 ——
-        /// 四反引号块里那句 ```js 会被当成闭合栏，后面的正文整段失去高亮，且存盘重开也不自愈。
-        /// 现在交给 FencePairing：只有真正配成对的开/闭行才进表，偶数条、升序。
+        /// 零分配围栏索引重建：先按 UTF-16 跳过前导空格检查首字符是否为 `` ` `` 或 `~`，跳过 99% 普通行。
         func rebuildFenceLines(in ns: NSString) {
             fenceIndexValid = true
             fenceLines.removeAll(keepingCapacity: true)
             let total = max(1, lineStarts.count)
-            var lines: [String] = []
-            lines.reserveCapacity(total)
+            var candidates: [(line: Int, text: String)] = []
             for line in 1...total {
-                lines.append(fenceText(ns, lineRange(ofLine: line, in: ns)))
+                let lr = lineRange(ofLine: line, in: ns)
+                let end = lr.location + lr.length
+                var p = lr.location
+                while p < end {
+                    let ch = ns.character(at: p)
+                    if ch == 32 || ch == 9 { p += 1 } else { break }
+                }
+                guard p < end else { continue }
+                let first = ns.character(at: p)
+                if first == 96 || first == 126 { // '`' or '~'
+                    candidates.append((line, fenceText(ns, lr)))
+                }
             }
-            for idx in FencePairing.pairingLines(lines) { fenceLines.append(idx + 1) }
+            guard !candidates.isEmpty else { return }
+            let paired = FencePairing.pairingLines(candidates.map(\.text))
+            fenceLines.reserveCapacity(paired.count)
+            for idx in paired {
+                fenceLines.append(candidates[idx].line)
+            }
         }
 
         /// 编辑后同步围栏配对表。
@@ -809,7 +823,7 @@ struct EditorView: NSViewRepresentable {
         func applyHighlight(changedRange: NSRange, in tv: NSTextView, full: Bool = false,
                             fenceChanged: Bool? = nil) {
             guard let storage = tv.textStorage else { return }
-            let ns = storage.string as NSString
+            let ns: NSString = storage.mutableString
             guard ns.length > 0 else { return }
             let safeLoc = min(max(0, changedRange.location), ns.length)
             let safeLen = min(changedRange.length, ns.length - safeLoc)
@@ -872,11 +886,18 @@ struct EditorView: NSViewRepresentable {
             }
 
             let baseColor = tv.textColor ?? .textColor
-            // 先把整片受影响区间一次性刷回基础色，再往上打 token。
-            // 以前是「行首字符已是基础色就认为整行干净、跳过复位」——这个假设不成立：
-            // 代码行 `a "x"` 里删掉开引号后行首 a 本来就是基础色，整行被跳过，
-            // 而新的 token 表里已经没有字符串，`x"` 就带着旧的字符串色留在那里，
-            // 批量提交 NSTextStorage 属性变更，避免逐 token 触发 processEditing 与布局重绘
+            let hasCodeLines = states.contains { $0.lang != nil }
+            if !hasCodeLines, let first = states.first, let last = states.last {
+                let whole = NSRange(location: first.range.location,
+                                    length: last.range.location + last.range.length - first.range.location)
+                if whole.length > 0, whole.location < ns.length {
+                    var eff = NSRange(location: 0, length: 0)
+                    let col = storage.attribute(.foregroundColor, at: whole.location, longestEffectiveRange: &eff, in: whole) as? NSColor
+                    if col == baseColor && eff.location <= whole.location && eff.location + eff.length >= whole.location + whole.length {
+                        return
+                    }
+                }
+            }
             storage.beginEditing()
             defer { storage.endEditing() }
             if let first = states.first, let last = states.last {
@@ -887,6 +908,7 @@ struct EditorView: NSViewRepresentable {
                 }
             }
             for (lr, lang) in states {
+                guard let lang else { continue }
                 let lineText = Self.stripLineEnding(ns.substring(with: lr))
                 for token in SyntaxHighlighter.tokens(in: lineText, lang: lang) {
                     let r = NSRange(location: lr.location + token.range.location, length: min(token.range.length, ns.length - lr.location - token.range.location))

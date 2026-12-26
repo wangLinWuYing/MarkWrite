@@ -91,15 +91,23 @@ enum EpubExporter {
         return Book(chapters: chapters, assets: Array(assets.values), warnings: warnings)
     }
 
-    /// 跨章链接：Markdown 里指向工作区内另一篇文档的相对链接，改写为对应章节文件
+    private static let hrefRegex = try! NSRegularExpression(pattern: "href=\"([^\"#]+)(#[^\"]*)?\"")
+    private static let imgSrcRegex = try! NSRegularExpression(pattern: "<img\\b[^>]*?\\ssrc=\"([^\"]+)\"")
+    private static let srcLineAttrRegex = try! NSRegularExpression(pattern: " data-src-line=\"[^\"]*\"")
+    private static let voidTagRegex = try! NSRegularExpression(pattern: "<(img|br|hr|input|source)(?=[\\s/>])((?:[^>\"]|\"[^\"]*\")*)>")
+    private static let bareAmpRegex = try! NSRegularExpression(pattern: "&(?!(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\\d{1,7}|#[xX][0-9a-fA-F]{1,6});)")
+
+    /// 跨章链接：Markdown 里指向工作区内另一篇文档的相对链接，改写为对应章节文件（单趟前向拼装，O(L)）
     private static func rewriteChapterLinks(_ html: String, sourceDir: URL,
                                             refByPath: [String: String], currentRef: String) -> String {
-        guard !refByPath.isEmpty else { return html }
-        guard let re = try? NSRegularExpression(pattern: "href=\"([^\"#]+)(#[^\"]*)?\"", options: []) else { return html }
+        guard !refByPath.isEmpty, html.contains("href=\"") else { return html }
         let ns = html as NSString
-        let matches = re.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
-        var out = html
-        for m in matches.reversed() {
+        let matches = hrefRegex.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return html }
+        var out = ""
+        out.reserveCapacity(html.count)
+        var cursor = 0
+        for m in matches {
             let raw = m.group(1, in: ns)
             if raw.contains("://") || raw.hasPrefix("mailto:") { continue }
             let unescaped = raw.replacingOccurrences(of: "&amp;", with: "&")
@@ -107,17 +115,19 @@ enum EpubExporter {
             let target = URL(fileURLWithPath: decoded, relativeTo: sourceDir).standardizedFileURL
             let anchor = m.group(2, in: ns)
             guard let ref = refByPath[target.resolvingSymlinksInPath().path] else { continue }
+            let replacement: String
             if ref == currentRef {
-                // 章内互链（chap1.md#part 写在 chap1.md 自己里）：EPUB 里没有 .md 这个文件，
-                // 留着原样就是一条死链。有锚点就退化成纯锚点，没有锚点则保持不动。
-                if !anchor.isEmpty {
-                    out = (out as NSString).replacingCharacters(in: m.range, with: "href=\"\(anchor)\"")
-                }
-                continue
+                guard !anchor.isEmpty else { continue }
+                replacement = "href=\"\(anchor)\""
+            } else {
+                replacement = "href=\"\(relativeHref(from: currentRef, to: ref))\(anchor)\""
             }
-            out = (out as NSString).replacingCharacters(
-                in: m.range, with: "href=\"\(relativeHref(from: currentRef, to: ref))\(anchor)\"")
+            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            out += replacement
+            cursor = m.range.location + m.range.length
         }
+        guard cursor > 0 else { return html }
+        out += ns.substring(from: cursor)
         return out
     }
 
@@ -137,18 +147,19 @@ enum EpubExporter {
         return parts.joined(separator: "/")
     }
 
-    /// 本地图片打包进 EPUB：读文件、按 PNG/JPEG/GIF/SVG/WebP 定 MIME，重名自动加序号
+    /// 本地图片打包进 EPUB：读文件、按 PNG/JPEG/GIF/SVG/WebP 定 MIME，重名自动加序号（单趟 O(L)）
     private static func packImages(_ html: String, sourceDir: URL,
                                    assets: inout [String: Asset], usedHrefs: inout Set<String>, warn: (String) -> Void) -> String {
-        // 只认 <img 的 src：全文匹配 src="…" 会把页内脚本 / SVG 里的同名属性也算进来
-        guard let re = try? NSRegularExpression(pattern: "<img\\b[^>]*?\\ssrc=\"([^\"]+)\"", options: []) else { return html }
+        guard html.contains("<img") else { return html }
         let ns = html as NSString
-        let matches = re.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
-        var out = html
-        for m in matches.reversed() {
+        let matches = imgSrcRegex.matches(in: html, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return html }
+        var out = ""
+        out.reserveCapacity(html.count)
+        var cursor = 0
+        for m in matches {
             let raw = m.group(1, in: ns)
             let lower = raw.lowercased()
-            // 网络图片与 data: 图片保持原样（EPUB 允许远程资源，且 data: 在部分阅读器上不显示）
             if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:") { continue }
             let unescaped = raw.replacingOccurrences(of: "&amp;", with: "&")
             let decoded = unescaped.removingPercentEncoding ?? unescaped
@@ -161,8 +172,6 @@ enum EpubExporter {
                 file = sourceDir.appendingPathComponent(decoded)
             }
             let ext = file.pathExtension.lowercased()
-            // 不是图片就别往书里塞：default 曾经把 notes.txt / 目录也当 image/png 打包，
-            // 阅读器打开就是一张破图，而且整个文件仍占着 EPUB 体积。
             guard DocumentModel.imageExts.contains(ext), let data = try? Data(contentsOf: file), !data.isEmpty else {
                 warn("图片未打包：\(decoded)")
                 continue
@@ -178,14 +187,11 @@ enum EpubExporter {
             case "heic": mime = "image/heic"
             default: mime = "image/png"
             }
-            // 文件名可能重名（不同目录下的 1.png）：缓存键用绝对路径，href 冲突时加序号
             let key = file.resolvingSymlinksInPath().path
             let asset: Asset
             if let hit = assets[key] {
                 asset = hit
             } else {
-                // 使用纯 ASCII 顺序命名（与 text/chap-001.xhtml 一致），彻底规避文件名含 `#`、`?`、`%` 或空格
-                // 在 EPUB 3 URI 解析中失效或跨子目录大小写冲突的问题。
                 let safeExt = ext.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
                 let fileExt = safeExt.isEmpty ? "png" : safeExt
                 var seq = usedHrefs.count + 1
@@ -198,11 +204,13 @@ enum EpubExporter {
                 asset = Asset(href: href, data: data, mime: mime)
                 assets[key] = asset
             }
-            // 章节文件在 OEBPS/text/ 下，图片在 OEBPS/images/ 下。
-            // 输出要经 XML 转义：中文文件名里的空格、& 直接写进属性会让 XHTML 解析失败、整屏空白。
-            guard let srcRange = m.groupRange(1) else { continue }
-            out = (out as NSString).replacingCharacters(in: srcRange, with: "../" + escapeXML(asset.href))
+            guard let srcRange = m.groupRange(1), srcRange.location >= cursor else { continue }
+            out += ns.substring(with: NSRange(location: cursor, length: srcRange.location - cursor))
+            out += "../" + escapeXML(asset.href)
+            cursor = srcRange.location + srcRange.length
         }
+        guard cursor > 0 else { return html }
+        out += ns.substring(from: cursor)
         return out
     }
 
@@ -261,26 +269,30 @@ enum EpubExporter {
 
     // MARK: XHTML
 
-    /// HTML → 可嵌入 EPUB 的 XHTML 片段：<img>/<br>/<hr> 等自闭合； data-src-line 属性去除
+    /// HTML → 可嵌入 EPUB 的 XHTML 片段：<img>/<br>/<hr> 等自闭合； data-src-line 属性去除（O(L)）
     static func sanitizeXHTML(_ html: String) -> String {
         var s = html
-        // data-src-line 只在代码块折叠时可能带 "-2" 之类的后缀，一并去掉
-        s = s.replacingOccurrences(of: " data-src-line=\"[^\"]*\"", with: "", options: .regularExpression)
-        // 一次正则取出「标签名 + 属性」，已是 /> 的跳过、否则只补一个斜杠。
-        // 以前每个标签跑两遍全局替换，靠 "/>/>" 事后补丁去重，遇到 <source-map> 这类自定义标签会切错。
-        guard let re = try? NSRegularExpression(
-            pattern: "<(img|br|hr|input|source)(?=[\\s/>])((?:[^>\"]|\"[^\"]*\")*)>",
-            options: []
-        ) else { return s }
+        if s.contains("data-src-line=") {
+            let ns0 = s as NSString
+            s = srcLineAttrRegex.stringByReplacingMatches(in: s, options: [], range: NSRange(location: 0, length: ns0.length), withTemplate: "")
+        }
         let ns = s as NSString
-        let matches = re.matches(in: s, options: [], range: NSRange(location: 0, length: ns.length))
-        for m in matches.reversed() {
+        let matches = voidTagRegex.matches(in: s, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return s }
+        var out = ""
+        out.reserveCapacity(s.count + matches.count)
+        var cursor = 0
+        for m in matches {
             let inner = m.group(2, in: ns)
             if inner.trimmingCharacters(in: .whitespaces).hasSuffix("/") { continue }
             let tag = m.group(1, in: ns)
-            s = (s as NSString).replacingCharacters(in: m.range, with: "<\(tag)\(inner)/>")
+            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            out += "<\(tag)\(inner)/>"
+            cursor = m.range.location + m.range.length
         }
-        return s
+        guard cursor > 0 else { return s }
+        out += ns.substring(from: cursor)
+        return out
     }
 
     static func chapterXHTML(title: String, bodyHTML: String) -> String {
@@ -306,12 +318,12 @@ enum EpubExporter {
 
     /// 把正文里没转义的 & 补成 &amp;（跳过 &amp; &lt; &gt; &quot; &apos; &#123; 这类既有实体）
     static func repairEntities(_ s: String) -> String {
-        guard s.contains("&") else { return s }
-        guard let re = try? NSRegularExpression(pattern: "&(?!(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\\d{1,7}|#[xX][0-9a-fA-F]{1,6});)", options: []) else { return s }
+        guard s.utf8.contains(0x26) else { return s }
         let ns = s as NSString
-        let matches = re.matches(in: s, options: [], range: NSRange(location: 0, length: ns.length))
+        let matches = bareAmpRegex.matches(in: s, options: [], range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return s }
         var out = ""
+        out.reserveCapacity(s.count + matches.count * 4)
         var cursor = 0
         for m in matches {
             out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
@@ -429,11 +441,27 @@ enum EpubExporter {
     }
 
     static func escapeXML(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;")
-         .replacingOccurrences(of: "<", with: "&lt;")
-         .replacingOccurrences(of: ">", with: "&gt;")
-         .replacingOccurrences(of: "\"", with: "&quot;")
-         .replacingOccurrences(of: "'", with: "&apos;")
+        var needsEscape = false
+        for b in s.utf8 {
+            if b == 0x26 || b == 0x3C || b == 0x3E || b == 0x22 || b == 0x27 {
+                needsEscape = true
+                break
+            }
+        }
+        guard needsEscape else { return s }
+        var out = ""
+        out.reserveCapacity(s.count + 16)
+        for ch in s {
+            switch ch {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&quot;"
+            case "'": out += "&apos;"
+            default: out.append(ch)
+            }
+        }
+        return out
     }
 }
 

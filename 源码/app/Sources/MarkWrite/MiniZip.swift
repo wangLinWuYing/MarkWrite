@@ -6,24 +6,64 @@ import Foundation
 
 enum MiniZip {
 
-    // MARK: CRC32（IEEE 802.3）
+    // MARK: CRC32（IEEE 802.3 · Slice-by-8 查表加速）
 
-    private static let crcTable: [UInt32] = {
-        (0..<256).map { i -> UInt32 in
+    private static let crcTables: [UInt32] = {
+        var t = [UInt32](repeating: 0, count: 8 * 256)
+        for i in 0..<256 {
             var c = UInt32(i)
             for _ in 0..<8 {
                 c = (c & 1) == 1 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
             }
-            return c
+            t[i] = c
         }
+        for s in 1..<8 {
+            let prevBase = (s - 1) * 256
+            let curBase = s * 256
+            for i in 0..<256 {
+                let c = t[prevBase + i]
+                t[curBase + i] = (c >> 8) ^ t[Int(c & 0xFF)]
+            }
+        }
+        return t
     }()
 
     static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFFFFFF
-        for byte in data {
-            crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        data.withUnsafeBytes { raw in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            let count = raw.count
+            return crcTables.withUnsafeBufferPointer { tbl in
+                guard let t = tbl.baseAddress else { return 0 }
+                var crc: UInt32 = 0xFFFFFFFF
+                var i = 0
+                let limit8 = count & ~7
+                while i < limit8 {
+                    let lo = UInt32(ptr[i])
+                        | (UInt32(ptr[i + 1]) << 8)
+                        | (UInt32(ptr[i + 2]) << 16)
+                        | (UInt32(ptr[i + 3]) << 24)
+                    let hi = UInt32(ptr[i + 4])
+                        | (UInt32(ptr[i + 5]) << 8)
+                        | (UInt32(ptr[i + 6]) << 16)
+                        | (UInt32(ptr[i + 7]) << 24)
+                    let one = crc ^ lo
+                    crc = t[7 * 256 + Int(one & 0xFF)]
+                        ^ t[6 * 256 + Int((one >> 8) & 0xFF)]
+                        ^ t[5 * 256 + Int((one >> 16) & 0xFF)]
+                        ^ t[4 * 256 + Int(one >> 24)]
+                        ^ t[3 * 256 + Int(hi & 0xFF)]
+                        ^ t[2 * 256 + Int((hi >> 8) & 0xFF)]
+                        ^ t[1 * 256 + Int((hi >> 16) & 0xFF)]
+                        ^ t[Int(hi >> 24)]
+                    i += 8
+                }
+                while i < count {
+                    crc = t[Int((crc ^ UInt32(ptr[i])) & 0xFF)] ^ (crc >> 8)
+                    i += 1
+                }
+                return crc ^ 0xFFFFFFFF
+            }
         }
-        return crc ^ 0xFFFFFFFF
     }
 
     // MARK: 条目
@@ -41,8 +81,12 @@ enum MiniZip {
 
     static func archive(_ entries: [Entry]) -> Data {
         guard entries.count <= 0xFFFE else { return Data() }
+        let estimatedLocal = entries.reduce(0) { $0 + 30 + $1.name.utf8.count + $1.data.count }
+        let estimatedCentral = entries.reduce(0) { $0 + 46 + $1.name.utf8.count }
         var out = Data()
+        out.reserveCapacity(min(estimatedLocal + estimatedCentral + 22, 64 * 1024 * 1024))
         var central = Data()
+        central.reserveCapacity(min(estimatedCentral, 8 * 1024 * 1024))
         var count: UInt16 = 0
 
         // DOS 时间（EPUB 不校验具体值，仅记录）
@@ -131,71 +175,69 @@ enum MiniZip {
     }
 
     static func read(_ archive: Data) -> [ReadEntry]? {
-        let bytes = [UInt8](archive)
-        // EOCD 本身就是 22 字节：以前的 `> 22` 把「合法但没有任何条目」的包判成了坏包
-        guard bytes.count >= 22 else { return nil }
-        // 从尾部找 EOCD 签名 0x06054B50，并校验 commentLen 恰好覆盖到末尾，
-        // 避免归档注释里碰巧出现 50 4B 05 06 字节序列时误判 EOCD 偏移。
-        var eocd = bytes.count - 22
-        while eocd >= 0 {
-            if bytes[eocd] == 0x50, bytes[eocd+1] == 0x4B, bytes[eocd+2] == 0x05, bytes[eocd+3] == 0x06 {
-                let cLen = Int(UInt16(bytes[eocd + 20]) | (UInt16(bytes[eocd + 21]) << 8))
-                if eocd + 22 + cLen == bytes.count { break }
+        archive.withUnsafeBytes { raw in
+            let buf = raw.bindMemory(to: UInt8.self)
+            let total = buf.count
+            // EOCD 本身就是 22 字节：以前的 `> 22` 把「合法但没有任何条目」的包判成了坏包
+            guard total >= 22, let base = buf.baseAddress else { return nil }
+            var eocd = total - 22
+            while eocd >= 0 {
+                if base[eocd] == 0x50, base[eocd + 1] == 0x4B, base[eocd + 2] == 0x05, base[eocd + 3] == 0x06 {
+                    let cLen = Int(UInt16(base[eocd + 20]) | (UInt16(base[eocd + 21]) << 8))
+                    if eocd + 22 + cLen == total { break }
+                }
+                eocd -= 1
             }
-            eocd -= 1
-        }
-        guard eocd >= 0 else { return nil }
+            guard eocd >= 0 else { return nil }
 
-        // 所有偏移都来自文件内容，必须自己校验 —— 以前直接下标取值，
-        // 一个被截断或手工改坏的包会让 App 崩在导出后的自检里（数组越界 trap）。
-        func inBounds(_ off: Int, _ len: Int) -> Bool { off >= 0 && len >= 0 && off <= bytes.count - len }
-        func u16(_ off: Int) -> UInt16? {
-            guard inBounds(off, 2) else { return nil }
-            return UInt16(bytes[off]) | (UInt16(bytes[off+1]) << 8)
-        }
-        func u32(_ off: Int) -> UInt32? {
-            guard let lo = u16(off), let hi = u16(off + 2) else { return nil }
-            return UInt32(lo) | (UInt32(hi) << 16)
-        }
+            func inBounds(_ off: Int, _ len: Int) -> Bool { off >= 0 && len >= 0 && off <= total - len }
+            func u16(_ off: Int) -> UInt16? {
+                guard inBounds(off, 2) else { return nil }
+                return UInt16(base[off]) | (UInt16(base[off + 1]) << 8)
+            }
+            func u32(_ off: Int) -> UInt32? {
+                guard let lo = u16(off), let hi = u16(off + 2) else { return nil }
+                return UInt32(lo) | (UInt32(hi) << 16)
+            }
 
-        guard let count16 = u16(eocd + 10), let cdOffset32 = u32(eocd + 16) else { return nil }
-        let count = Int(count16)
-        var ptr = Int(cdOffset32)
-        // 防御：条目声明数量与中央目录实际长度不符（脏包 / 攻击包）时别死循环
-        guard ptr <= bytes.count else { return nil }
-        var out: [ReadEntry] = []
-        for _ in 0..<count {
-            guard inBounds(ptr, 46), u32(ptr) == 0x02014B50 else { return nil }
-            guard let method = u16(ptr + 10),
-                  let crc = u32(ptr + 16),
-                  let compSize32 = u32(ptr + 20),
-                  let size32 = u32(ptr + 24),
-                  let nameLen16 = u16(ptr + 28),
-                  let extraLen16 = u16(ptr + 30),
-                  let commentLen16 = u16(ptr + 32),
-                  let localOffset32 = u32(ptr + 42) else { return nil }
-            guard method == 0, compSize32 == size32 else { return nil }
-            let size = Int(size32)
-            let nameLen = Int(nameLen16)
-            let extraLen = Int(extraLen16)
-            let commentLen = Int(commentLen16)
-            let localOffset = Int(localOffset32)
-            guard inBounds(ptr + 46, nameLen) else { return nil }
-            let name = String(bytes: bytes[(ptr+46)..<(ptr+46+nameLen)], encoding: .utf8) ?? ""
-            // Local header：30 字节固定 + localNameLen + localExtra。签名、名长与 extra 长都从 local header 读取。
-            guard inBounds(localOffset, 30),
-                  u32(localOffset) == 0x04034B50,
-                  let localNameLen = u16(localOffset + 26),
-                  let localExtra = u16(localOffset + 28) else { return nil }
-            let dataStart = localOffset + 30 + Int(localNameLen) + Int(localExtra)
-            guard inBounds(dataStart, size) else { return nil }
-            let data = Data(bytes[dataStart..<(dataStart+size)])
-            // STORE 专用读取器：校验 CRC
-            guard crc32(data) == crc else { return nil }
-            out.append(ReadEntry(name: name, data: data))
-            ptr += 46 + nameLen + extraLen + commentLen
+            guard let count16 = u16(eocd + 10), let cdOffset32 = u32(eocd + 16) else { return nil }
+            let count = Int(count16)
+            var ptr = Int(cdOffset32)
+            guard ptr <= total else { return nil }
+            var out: [ReadEntry] = []
+            out.reserveCapacity(count)
+            for _ in 0..<count {
+                guard inBounds(ptr, 46), u32(ptr) == 0x02014B50 else { return nil }
+                guard let method = u16(ptr + 10),
+                      let crc = u32(ptr + 16),
+                      let compSize32 = u32(ptr + 20),
+                      let size32 = u32(ptr + 24),
+                      let nameLen16 = u16(ptr + 28),
+                      let extraLen16 = u16(ptr + 30),
+                      let commentLen16 = u16(ptr + 32),
+                      let localOffset32 = u32(ptr + 42) else { return nil }
+                guard method == 0, compSize32 == size32 else { return nil }
+                let size = Int(size32)
+                let nameLen = Int(nameLen16)
+                let extraLen = Int(extraLen16)
+                let commentLen = Int(commentLen16)
+                let localOffset = Int(localOffset32)
+                guard inBounds(ptr + 46, nameLen) else { return nil }
+                let nameBuf = UnsafeBufferPointer(start: base + ptr + 46, count: nameLen)
+                let name = String(bytes: nameBuf, encoding: .utf8) ?? ""
+                guard inBounds(localOffset, 30),
+                      u32(localOffset) == 0x04034B50,
+                      let localNameLen = u16(localOffset + 26),
+                      let localExtra = u16(localOffset + 28) else { return nil }
+                let dataStart = localOffset + 30 + Int(localNameLen) + Int(localExtra)
+                guard inBounds(dataStart, size) else { return nil }
+                let data = Data(bytes: base + dataStart, count: size)
+                guard crc32(data) == crc else { return nil }
+                out.append(ReadEntry(name: name, data: data))
+                ptr += 46 + nameLen + extraLen + commentLen
+            }
+            return out
         }
-        return out
     }
 }
 

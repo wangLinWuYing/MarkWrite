@@ -98,7 +98,13 @@ struct PreviewView: NSViewRepresentable {
             }
             if lastHTML != pendingHTML {
                 lastHTML = pendingHTML
-                webView.evaluateJavaScript("window.__mw && __mw.render(\(Self.jsonLiteral(pendingHTML)));", completionHandler: nil)
+                webView.callAsyncJavaScript(
+                    "window.__mw && __mw.render(html);",
+                    arguments: ["html": pendingHTML],
+                    in: nil,
+                    in: .page,
+                    completionHandler: nil
+                )
             }
         }
 

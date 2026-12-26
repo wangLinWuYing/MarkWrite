@@ -168,47 +168,10 @@ struct FileSidebarView: View {
                         .foregroundColor(.secondary)
                 }
                 ForEach(model.workspaceTree) { node in
-                    nodeRow(node, depth: 0)
+                    WorkspaceNodeRow(node: node, model: model, expandedDirs: $expandedDirs)
                 }
             }
         }
-    }
-
-    private func nodeRow(_ node: WorkspaceNode, depth: Int) -> AnyView {
-        if node.isDir {
-            return AnyView(
-                DisclosureGroup(isExpanded: bindingFor(node.url)) {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(node.children) { child in
-                            nodeRow(child, depth: depth + 1)
-                        }
-                    }.padding(.leading, 12)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: expandedDirs.contains(node.url.path) ? "folder.fill" : "folder")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color.accentColor.opacity(0.8))
-                        Text(node.name)
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                }
-            )
-        } else {
-            return AnyView(fileRow(SidebarFile(url: node.url)))
-        }
-    }
-
-    private func bindingFor(_ url: URL) -> Binding<Bool> {
-        Binding(
-            get: { expandedDirs.contains(url.path) },
-            set: { on in
-                if on { expandedDirs.insert(url.path) } else { expandedDirs.remove(url.path) }
-            }
-        )
     }
 
     // MARK: 搜索结果
@@ -300,10 +263,7 @@ struct FileSidebarView: View {
 
     @ViewBuilder
     private func hitRow(_ hit: WorkspaceSearchHit) -> some View {
-        // 走 sameFile 而不是比字面路径：工作区根目录本身是软链时，
-        // 检索结果里是软链路径、当前文档是它解析后的真实路径，字面量永远不相等，
-        // 于是「当前这篇」永远不高亮。
-        let current = DocumentModel.sameFile(hit.url, model.fileURL)
+        let current = model.canonicalFilePath != nil && hit.canonicalPath == model.canonicalFilePath
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 Image(systemName: current ? "doc.text.fill" : "doc.text")
@@ -335,8 +295,8 @@ struct FileSidebarView: View {
     }
 
     @ViewBuilder
-    private func fileRow(_ file: SidebarFile) -> some View {
-        let current = DocumentModel.sameFile(file.url, model.fileURL)
+    private func fileRow(_ file: SidebarFile, canonicalPath: String? = nil) -> some View {
+        let current = model.canonicalFilePath != nil && (canonicalPath ?? file.url.resolvingSymlinksInPath().standardizedFileURL.path) == model.canonicalFilePath
         HStack(spacing: 6) {
             Image(systemName: current ? "doc.text.fill" : "doc.text")
                 .font(.system(size: 12))
@@ -421,5 +381,69 @@ struct FileSidebarView: View {
         }
         .background(active ? Color.accentColor.opacity(0.10) : Color.clear)
         .help("跳转到第 \(entry.line) 行")
+    }
+}
+
+private struct WorkspaceNodeRow: View {
+    let node: WorkspaceNode
+    @ObservedObject var model: DocumentModel
+    @Binding var expandedDirs: Set<String>
+
+    var body: some View {
+        if node.isDir {
+            DisclosureGroup(isExpanded: Binding(
+                get: { expandedDirs.contains(node.url.path) },
+                set: { on in
+                    if on { expandedDirs.insert(node.url.path) } else { expandedDirs.remove(node.url.path) }
+                }
+            )) {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(node.children) { child in
+                        WorkspaceNodeRow(node: child, model: model, expandedDirs: $expandedDirs)
+                    }
+                }
+                .padding(.leading, 12)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expandedDirs.contains(node.url.path) ? "folder.fill" : "folder")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color.accentColor.opacity(0.8))
+                    Text(node.name)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+        } else {
+            let current = model.canonicalFilePath != nil && node.canonicalPath == model.canonicalFilePath
+            HStack(spacing: 6) {
+                Image(systemName: current ? "doc.text.fill" : "doc.text")
+                    .font(.system(size: 12))
+                    .foregroundColor(current ? Color.accentColor : .secondary)
+                Text(node.name)
+                    .font(.system(size: 12, weight: current ? .semibold : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                if current && model.isDirty {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 5)
+            .contentShape(Rectangle())
+            .onTapGesture { model.openSidebarFile(node.url) }
+            .background(current ? Color.accentColor.opacity(0.12) : Color.clear)
+            .contextMenu {
+                Button("在新窗口中打开") { WindowManager.shared.openNewWindow(load: node.url) }
+                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
+                Divider()
+                Button("刷新列表") { model.refreshSidebar() }
+            }
+        }
     }
 }

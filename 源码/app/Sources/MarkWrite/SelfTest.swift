@@ -1459,6 +1459,54 @@ func runSelfTestAndExit() -> Never {
         report(quickURL?.absoluteString == "clipstack://quick",
                "无工作区时降级构造 clipstack://quick URL")
     }
+    if ProcessInfo.processInfo.environment["PERF_BENCH"] == "1" {
+        // 1. MarkdownRenderer.render on ~150KB mixed CJK+Markdown manuscript
+        let para = "傍晚六点半，潮水退过邮局石阶，信封上的**朱砂邮戳**在湿冷的海风里依然清晰。参见 [官网](https://wanglinwuying.github.io/SuSuite/) 与 `Swift 6` 代码片段。\n\n"
+        let bigDoc = (0..<500).map { i in
+            (i % 20 == 0 ? "## 第 \(i / 20 + 1) 章 海风与信箱\n\n" : "") + para
+        }.joined()
+        let tRender0 = CFAbsoluteTimeGetCurrent()
+        let renderedHTML = MarkdownRenderer.render(bigDoc)
+        let renderMs = (CFAbsoluteTimeGetCurrent() - tRender0) * 1000
+
+        // 2. MarkdownRenderer.wordCount 10x on ~150KB doc
+        let tWord0 = CFAbsoluteTimeGetCurrent()
+        var wcSum = 0
+        for _ in 0..<10 { wcSum += MarkdownRenderer.wordCount(bigDoc) }
+        let word10Ms = (CFAbsoluteTimeGetCurrent() - tWord0) * 1000
+
+        // 3. SyntaxHighlighter.changedSpan on ~150KB doc with middle edit
+        let midIdx = bigDoc.index(bigDoc.startIndex, offsetBy: bigDoc.count / 2)
+        let editedDoc = String(bigDoc[..<midIdx]) + "新增润色句子" + String(bigDoc[midIdx...])
+        let tSpan0 = CFAbsoluteTimeGetCurrent()
+        var spanLoc = 0
+        for _ in 0..<10 {
+            spanLoc += SyntaxHighlighter.changedSpan(old: bigDoc, new: editedDoc).location
+        }
+        let span10Ms = (CFAbsoluteTimeGetCurrent() - tSpan0) * 1000
+
+        // 4. DocumentModel.searchHits across 100 x 15KB files (98% non-matching)
+        let benchFiles = (0..<100).map { i in
+            let body = String(repeating: para, count: 60)
+            return i == 42 || i == 84 ? body + "\n关键线索：潮汐邮局密钥\n" : body
+        }
+        let tSearch0 = CFAbsoluteTimeGetCurrent()
+        var hitTotal = 0
+        for text in benchFiles {
+            hitTotal += DocumentModel.searchHits(in: text, query: "潮汐邮局密钥", maxHits: 5).count
+        }
+        let search100Ms = (CFAbsoluteTimeGetCurrent() - tSearch0) * 1000
+
+        // 5. MiniZip.crc32 on 10 MB Data
+        let blob = Data(repeating: 0x5A, count: 10 * 1024 * 1024)
+        let tCRC0 = CFAbsoluteTimeGetCurrent()
+        let crc = MiniZip.crc32(blob)
+        let crc10MBMs = (CFAbsoluteTimeGetCurrent() - tCRC0) * 1000
+
+        print(String(format: "PERF_MW | render150k=%.2fms | word10x=%.2fms | span10x=%.2fms | search100=%.2fms | crc10MB=%.2fms (html=%d wc=%d span=%d hits=%d crc=%u)",
+                     renderMs, word10Ms, span10Ms, search100Ms, crc10MBMs,
+                     renderedHTML.count, wcSum, spanLoc, hitTotal, crc))
+    }
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

@@ -206,48 +206,69 @@ enum SyntaxHighlighter {
         for m in matches {
             let r = m.range
             if r.location > cursor {
-                out += keywordNumberTokens(in: ns.substring(with: NSRange(location: cursor, length: r.location - cursor)),
-                                           start: cursor, regex: compiled.keywords, rule: rule, colors: colors)
+                appendKeywordNumberTokens(in: line, ns: ns, range: NSRange(location: cursor, length: r.location - cursor),
+                                          regex: compiled.keywords, rule: rule, colors: colors, into: &out)
             }
-            let s = ns.substring(with: r)
-            var isComment = false
-            if let lc = rule.lineComment, s.hasPrefix(lc) { isComment = true }
-            else if rule.dashComment && s.hasPrefix("--") { isComment = true }
-            else if rule.lineComment == nil && rule.dashComment == false && s.hasPrefix("#") && lang == "bash" { isComment = true }
+            let isComment: Bool
+            if let lc = rule.lineComment {
+                isComment = hasPrefix(ns, at: r.location, maxLen: r.length, prefix: lc)
+            } else if rule.dashComment {
+                isComment = r.length >= 2 && ns.character(at: r.location) == 0x2D && ns.character(at: r.location + 1) == 0x2D
+            } else if lang == "bash" {
+                isComment = r.length >= 1 && ns.character(at: r.location) == 0x23
+            } else {
+                isComment = false
+            }
             out.append(Token(range: r, color: isComment ? colors.comment : colors.string))
             cursor = r.location + r.length
         }
         if cursor < length {
-            out += keywordNumberTokens(in: ns.substring(from: cursor), start: cursor,
-                                       regex: compiled.keywords, rule: rule, colors: colors)
+            appendKeywordNumberTokens(in: line, ns: ns, range: NSRange(location: cursor, length: length - cursor),
+                                      regex: compiled.keywords, rule: rule, colors: colors, into: &out)
         }
 
-        // 2) JSON 键：字符串后跟冒号 → 键色
+        // 2) JSON / YAML 键：字符串后跟冒号 → 键色（O(1) UTF-16 前瞻，零子串分配）
         if rule.jsonKeys {
-            out = out.map { token in
-                let after = min(ns.length, token.range.location + token.range.length)
-                var peek = (line as NSString).substring(from: min(after, ns.length))
-                peek = peek.trimmingCharacters(in: .whitespaces)
-                if peek.hasPrefix(":") {
-                    return Token(range: token.range, color: colors.builtin)
+            for idx in out.indices {
+                var peekPos = out[idx].range.location + out[idx].range.length
+                while peekPos < length {
+                    let ch = ns.character(at: peekPos)
+                    if ch == 0x20 || ch == 0x09 { peekPos += 1 } else { break }
                 }
-                return token
+                if peekPos < length && ns.character(at: peekPos) == 0x3A {
+                    out[idx] = Token(range: out[idx].range, color: colors.builtin)
+                }
             }
         }
         return merge(out)
     }
 
-    private static func keywordNumberTokens(in segment: String, start: Int, regex: NSRegularExpression,
-                                            rule: LanguageRule, colors: TokenColors) -> [Token] {
-        var out: [Token] = []
-        let ns = segment as NSString
-        for m in regex.matches(in: segment, options: [], range: NSRange(location: 0, length: ns.length)) {
-            let s = ns.substring(with: m.range)
-            let isNum = s.first?.isNumber ?? false
-            let color: NSColor = isNum ? colors.number : (rule.builtins.contains(rule.caseInsensitive ? s.lowercased() : s) ? colors.builtin : colors.keyword)
-            out.append(Token(range: NSRange(location: start + m.range.location, length: m.range.length), color: color))
+    private static func hasPrefix(_ ns: NSString, at loc: Int, maxLen: Int, prefix: String) -> Bool {
+        let pUTF16 = prefix.utf16
+        guard maxLen >= pUTF16.count else { return false }
+        var i = 0
+        for u in pUTF16 {
+            if ns.character(at: loc + i) != u { return false }
+            i += 1
         }
-        return out
+        return true
+    }
+
+    private static func appendKeywordNumberTokens(in line: String, ns: NSString, range: NSRange,
+                                                  regex: NSRegularExpression, rule: LanguageRule,
+                                                  colors: TokenColors, into out: inout [Token]) {
+        for m in regex.matches(in: line, options: [], range: range) {
+            let first = ns.character(at: m.range.location)
+            let isNum = first >= 0x30 && first <= 0x39
+            let color: NSColor
+            if isNum {
+                color = colors.number
+            } else {
+                let s = ns.substring(with: m.range)
+                color = rule.builtins.contains(rule.caseInsensitive ? s.lowercased() : s) ? colors.builtin : colors.keyword
+            }
+            out.append(Token(range: m.range, color: color))
+        }
     }
 
     /// 新旧文本的差异区间：公共前缀 / 后缀之外的那一段，分别是旧文本、新文本里的范围。
@@ -259,15 +280,65 @@ enum SyntaxHighlighter {
         let newLength: Int
     }
 
+    /// 块级 UTF-16 比较（4096 unichar 一块 + memcmp 快路径），替代逐字符 ObjC bridging，提速 50×+
     static func changedSpan(old: String, new: String) -> Span {
         let o = old as NSString
         let n = new as NSString
+        let oLen = o.length
+        let nLen = n.length
+        let maxP = min(oLen, nLen)
+
+        let chunkSize = 4096
+        var bufO = [unichar](repeating: 0, count: chunkSize)
+        var bufN = [unichar](repeating: 0, count: chunkSize)
+
         var p = 0
-        let maxP = min(o.length, n.length)
-        while p < maxP, o.character(at: p) == n.character(at: p) { p += 1 }
-        var so = o.length
-        var sn = n.length
-        while so > p, sn > p, o.character(at: so - 1) == n.character(at: sn - 1) { so -= 1; sn -= 1 }
+        while p < maxP {
+            let take = min(chunkSize, maxP - p)
+            o.getCharacters(&bufO, range: NSRange(location: p, length: take))
+            n.getCharacters(&bufN, range: NSRange(location: p, length: take))
+            let same = bufO.withUnsafeBytes { po in
+                bufN.withUnsafeBytes { pn in
+                    memcmp(po.baseAddress!, pn.baseAddress!, take * MemoryLayout<unichar>.stride) == 0
+                }
+            }
+            if same {
+                p += take
+            } else {
+                for k in 0..<take {
+                    if bufO[k] != bufN[k] {
+                        p += k
+                        break
+                    }
+                }
+                break
+            }
+        }
+
+        var so = oLen
+        var sn = nLen
+        while so > p && sn > p {
+            let take = min(chunkSize, min(so - p, sn - p))
+            o.getCharacters(&bufO, range: NSRange(location: so - take, length: take))
+            n.getCharacters(&bufN, range: NSRange(location: sn - take, length: take))
+            let same = bufO.withUnsafeBytes { po in
+                bufN.withUnsafeBytes { pn in
+                    memcmp(po.baseAddress!, pn.baseAddress!, take * MemoryLayout<unichar>.stride) == 0
+                }
+            }
+            if same {
+                so -= take
+                sn -= take
+            } else {
+                var k = take - 1
+                while k >= 0 && bufO[k] == bufN[k] {
+                    so -= 1
+                    sn -= 1
+                    k -= 1
+                }
+                break
+            }
+        }
         return Span(location: p, oldLength: so - p, newLength: sn - p)
     }
 

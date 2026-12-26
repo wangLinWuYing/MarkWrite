@@ -5,17 +5,36 @@ import SwiftUI
 
 struct QuickFile: Identifiable, Hashable {
     let url: URL
+    let name: String
+    let dir: String
+    let nameLower: String
+    let pathLower: String
     var id: String { url.path }
-    var name: String { url.lastPathComponent }
-    var dir: String { url.deletingLastPathComponent().lastPathComponent }
+
+    init(url: URL) {
+        self.url = url
+        let n = url.lastPathComponent
+        self.name = n
+        self.dir = url.deletingLastPathComponent().lastPathComponent
+        self.nameLower = n.lowercased()
+        self.pathLower = url.path.lowercased()
+    }
 }
 
 final class QuickOpenController: NSObject, ObservableObject {
     static let shared = QuickOpenController()
 
-    @Published var query: String = "" { didSet { selected = 0 } }
+    @Published var query: String = "" {
+        didSet {
+            selected = 0
+            recomputeFiltered()
+        }
+    }
     @Published var selected: Int = 0
-    @Published private(set) var files: [QuickFile] = []
+    @Published private(set) var files: [QuickFile] = [] {
+        didSet { recomputeFiltered() }
+    }
+    @Published private(set) var filtered: [QuickFile] = []
 
     private var panel: NSPanel?
     private var monitor: Any?
@@ -23,18 +42,20 @@ final class QuickOpenController: NSObject, ObservableObject {
     /// 打开面板时所属的窗口：面板是浮动的，用户可能中途切窗口
     private weak var ownerWindow: NSWindow?
 
-    var filtered: [QuickFile] {
-        guard !query.isEmpty else { return files }
-        return files.filter { fuzzyMatch($0.name, query: query) || fuzzyMatch($0.url.path, query: query) }
+    private func recomputeFiltered() {
+        let q = query.lowercased()
+        guard !q.isEmpty else {
+            filtered = files
+            return
+        }
+        filtered = files.filter { fuzzyMatchLower($0.nameLower, queryLower: q) || fuzzyMatchLower($0.pathLower, queryLower: q) }
     }
 
-    private func fuzzyMatch(_ name: String, query: String) -> Bool {
-        guard !query.isEmpty else { return true }
-        let n = name.lowercased()
-        var idx = n.startIndex
-        for ch in query.lowercased() {
-            guard let f = n[idx...].firstIndex(of: ch) else { return false }
-            idx = n.index(after: f)
+    private func fuzzyMatchLower(_ target: String, queryLower: String) -> Bool {
+        var idx = target.startIndex
+        for ch in queryLower {
+            guard let f = target[idx...].firstIndex(of: ch) else { return false }
+            idx = target.index(after: f)
         }
         return true
     }
