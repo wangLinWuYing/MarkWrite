@@ -115,7 +115,7 @@ MW="./源码/app/dist/墨写.app/Contents/MacOS/MarkWrite"
 
 ## 素序 · SuSuite 原生效率生态
 
-MarkWrite 属于零依赖、纯本地 macOS 效率四件套 [素序 · SuSuite](https://wanglinwuying.github.io/LocalSuite/)（[总览仓库](https://github.com/wangLinWuYing/LocalSuite)），可完全独立使用，也可与同系列三款原生工具通过 `markwrite://`、`DistributedNotificationCenter` 与脱敏字数快照自动联动，并支持跨应用浅色/深色外观同步：
+MarkWrite 属于零依赖、纯本地 macOS 效率四件套 [素序 · SuSuite](https://wanglinwuying.github.io/SuSuite/)（[总览仓库](https://github.com/wangLinWuYing/SuSuite)），可完全独立使用，也可与同系列三款原生工具通过 `markwrite://`、`DistributedNotificationCenter` 与脱敏字数快照自动联动，并支持跨应用浅色/深色外观同步：
 
 | 应用 | 定位 | 与 MarkWrite 的联动 |
 | --- | --- | --- |
