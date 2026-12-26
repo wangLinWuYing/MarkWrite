@@ -2,7 +2,7 @@
 # Package only the exact bundle that passed the regression suite.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app=源码/app/dist/墨写.app
+app=源码/app/dist/MarkWrite.app
 plist="$app/Contents/Info.plist"
 cmp 源码/app/Packaging/Info.plist "$plist"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
@@ -28,13 +28,13 @@ staging="$(mktemp -d "$PWD/dist/.package.XXXXXXXX")"
 trap 'rm -r "$staging"' EXIT
 name="MarkWrite-v$version-$arch"
 mkdir "$staging/image"
-ditto "$app" "$staging/image/墨写.app"
+ditto "$app" "$staging/image/MarkWrite.app"
 ln -s /Applications "$staging/image/Applications"
 ditto -c -k --keepParent "$app" "$staging/$name.zip"
 unzip -tq "$staging/$name.zip"
 ditto -x -k "$staging/$name.zip" "$staging/check"
-codesign --verify --deep --strict "$staging/check/墨写.app"
-hdiutil create -quiet -volname "墨写 $version" -srcfolder "$staging/image" -fs HFS+ -format UDZO "$staging/$name.dmg"
+codesign --verify --deep --strict "$staging/check/MarkWrite.app"
+hdiutil create -quiet -volname "MarkWrite $version" -srcfolder "$staging/image" -fs HFS+ -format UDZO "$staging/$name.dmg"
 hdiutil verify -quiet "$staging/$name.dmg"
 (
   cd "$staging"

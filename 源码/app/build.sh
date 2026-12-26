@@ -1,11 +1,11 @@
 #!/bin/bash
-# 墨写 MarkWrite — 一键构建脚本（v5，修正 Vendor 路径 + 版本号）
-# 产出：dist/墨写.app（ad-hoc 签名） + build-selftest.log
+# MarkWrite — 一键构建脚本（v5，修正 Vendor 路径 + 版本号）
+# 产出：dist/MarkWrite.app（ad-hoc 签名） + build-selftest.log
 # 可以在 源码/app/ 里直接跑：会自动到上一级找 Vendor/ 和旧版目录里的 Packaging 资源。
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP_NAME="墨写"
+APP_NAME="MarkWrite"
 EXECUTABLE="MarkWrite"
 DIST_DIR="dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"

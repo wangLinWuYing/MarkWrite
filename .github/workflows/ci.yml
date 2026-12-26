@@ -83,7 +83,7 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "MarkWrite-$tag-universal.dmg" "MarkWrite-$tag-universal.zip" SHA256SUMS.txt --clobber
           else
-            gh release create "$tag" --verify-tag --title "墨写 $tag" --generate-notes \
+            gh release create "$tag" --verify-tag --title "MarkWrite $tag" --generate-notes \
               --notes "适用于 Apple Silicon 和 Intel Mac，需 macOS 13 或更高版本。DMG 和 ZIP 包含相同的应用。应用使用临时签名，未经 Apple 公证。" \
               "MarkWrite-$tag-universal.dmg" "MarkWrite-$tag-universal.zip" SHA256SUMS.txt
           fi
@@ -110,14 +110,13 @@ jobs:
             sha256 "${dmg_sha}"
 
             url "https://github.com/wangLinWuYing/MarkWrite/releases/download/v#{version}/MarkWrite-v#{version}-universal.dmg"
-            name "墨写"
             name "MarkWrite"
             desc "Native macOS Markdown editor for Chinese long-form writing and EPUB book export"
             homepage "https://github.com/wangLinWuYing/MarkWrite"
 
             depends_on macos: ">= :ventura"
 
-            app "墨写.app"
+            app "MarkWrite.app"
 
             zap trash: [
               "~/Library/Application Support/墨写",

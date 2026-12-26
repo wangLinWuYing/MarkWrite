@@ -37,7 +37,7 @@ brew install --cask wangLinWuYing/tap/markwrite
 前往 [GitHub Releases](https://github.com/wangLinWuYing/MarkWrite/releases) 下载 `MarkWrite-v*-universal.dmg` 或 `.zip`（支持 Apple Silicon 与 Intel，需 macOS 13 及以上），拖入「应用程序」文件夹。
 
 > 应用使用临时签名，未经过 Apple 公证。首次打开若提示未识别开发者，可执行：
-> `xattr -dr com.apple.quarantine /Applications/墨写.app`
+> `xattr -dr com.apple.quarantine /Applications/MarkWrite.app`
 
 ### 从源码构建
 
@@ -47,10 +47,10 @@ brew install --cask wangLinWuYing/tap/markwrite
 git clone https://github.com/wangLinWuYing/MarkWrite.git
 cd MarkWrite
 ./源码/build.sh
-open "./源码/app/dist/墨写.app"
+open "./源码/app/dist/MarkWrite.app"
 ```
 
-如需安装，把生成的 `墨写.app` 拖到「应用程序」文件夹。
+如需安装，把生成的 `MarkWrite.app` 拖到「应用程序」文件夹。
 
 也可以执行 `make test` 运行完整回归，或用 `make package` 测试并生成 DMG、ZIP 和 SHA-256 校验文件。详见[构建与发布指南](docs/构建与发布.md)。
 
@@ -86,7 +86,7 @@ open "./源码/app/dist/墨写.app"
 以下命令在构建完成后，从仓库根目录运行。
 
 ```bash
-MW="./源码/app/dist/墨写.app/Contents/MacOS/MarkWrite"
+MW="./源码/app/dist/MarkWrite.app/Contents/MacOS/MarkWrite"
 
 # 渲染单章，输出 HTML 正文片段
 "$MW" --render "示例/潮汐邮局/01 第一卷/01 退回的信.md" > 章节.html

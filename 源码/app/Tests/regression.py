@@ -5,7 +5,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("app", nargs="?", type=Path, default=Path("dist/墨写.app"))
+parser.add_argument("app", nargs="?", type=Path, default=Path("dist/MarkWrite.app"))
 parser.add_argument("--headless", action="store_true", help="Run noninteractive checks without an AppKit desktop")
 args = parser.parse_args()
 app = args.app.resolve()

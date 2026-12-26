@@ -33,10 +33,10 @@ brew install --cask wangLinWuYing/tap/markwrite
 
 ### Prebuilt DMG / ZIP
 
-Download `MarkWrite-v*-universal.dmg` or `.zip` (Apple Silicon & Intel, macOS 13+) from [GitHub Releases](https://github.com/wangLinWuYing/MarkWrite/releases) and drag `墨写.app` into `/Applications`.
+Download `MarkWrite-v*-universal.dmg` or `.zip` (Apple Silicon & Intel, macOS 13+) from [GitHub Releases](https://github.com/wangLinWuYing/MarkWrite/releases) and drag `MarkWrite.app` into `/Applications`.
 
 > The app is ad-hoc signed and not notarized by Apple. If macOS Gatekeeper blocks first launch, run:
-> `xattr -dr com.apple.quarantine /Applications/墨写.app`
+> `xattr -dr com.apple.quarantine /Applications/MarkWrite.app`
 
 ### Build from Source
 
@@ -46,7 +46,7 @@ Requires macOS 13+ and Xcode or Command Line Tools (Swift 5.9+).
 git clone https://github.com/wangLinWuYing/MarkWrite.git
 cd MarkWrite
 ./源码/build.sh
-open "./源码/app/dist/墨写.app"
+open "./源码/app/dist/MarkWrite.app"
 ```
 
 Run `make test` for the full Debug/Release self-test and end-to-end regression suite, or `make package` to test and build verified `.dmg`, `.zip`, and `SHA256SUMS.txt` artifacts. See [Build & Release Guide (ZH)](docs/构建与发布.md).
@@ -54,7 +54,7 @@ Run `make test` for the full Debug/Release self-test and end-to-end regression s
 ## CLI Usage
 
 ```bash
-MW="./源码/app/dist/墨写.app/Contents/MacOS/MarkWrite"
+MW="./源码/app/dist/MarkWrite.app/Contents/MacOS/MarkWrite"
 
 # Render a Markdown file to HTML fragment
 "$MW" --render "示例/潮汐邮局/01 第一卷/01 退回的信.md" > chapter.html
