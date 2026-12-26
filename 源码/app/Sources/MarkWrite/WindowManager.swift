@@ -258,6 +258,14 @@ final class WindowManager: NSObject {
     /// 以前直接对 NSApp.keyWindow 调 performClose，可关键窗口常常是 ⇧⌘P 面板 / 保存面板 /
     /// 导出用的离屏窗口 —— 按 ⌘W 关掉的是那个面板，文档窗口好好开着，用户以为「窗口关不掉」。
     func closeKeyDocumentWindow() {
+        // 设置等普通可关闭窗口处于前景时，⌘W 应直接关闭该窗口而不是误关背后的文稿窗口
+        if let key = NSApp.keyWindow,
+           !(key is NSPanel),
+           key.styleMask.contains(.closable),
+           key.identifier != OffscreenRenderer.windowID {
+            key.performClose(nil)
+            return
+        }
         let candidates = [NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 }
         for window in candidates where controller(for: window) != nil {
             window.performClose(nil)

@@ -15,10 +15,11 @@ enum MarkWriteURLCommand: Equatable {
         let action = host.isEmpty ? pathSegment : host
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let query = Dictionary(
-            uniqueKeysWithValues: (components?.queryItems ?? []).compactMap { item -> (String, String)? in
+            (components?.queryItems ?? []).compactMap { item -> (String, String)? in
                 guard let value = item.value else { return nil }
                 return (item.name.lowercased(), value)
-            }
+            },
+            uniquingKeysWith: { _, last in last }
         )
 
         switch action {
@@ -106,10 +107,10 @@ final class SuiteCoordinator {
     }
 
     private var observers: [NSObjectProtocol] = []
-    private var focusEnabledBySuite = false
+    private weak var focusTargetModel: DocumentModel?
     private var lastReportedDay: String = ""
     private var todayAccumulatedDelta: Int = 0
-    private var lastSessionDeltaByDoc: [UUID: Int] = [:]
+    private var lastSessionDeltaByDoc: [String: Int] = [:]
 
     private init() {}
 
@@ -120,14 +121,14 @@ final class SuiteCoordinator {
             guard let self, Prefs.suiteAutoFocus else { return }
             guard let model = WindowManager.shared.activeModel else { return }
             if !model.focusMode {
-                model.focusMode = true
-                self.focusEnabledBySuite = true
+                model.setFocusMode(true, persist: false)
+                self.focusTargetModel = model
             }
         }
         let endObs = dnc.addObserver(forName: EventName.focusEnded, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.focusEnabledBySuite else { return }
-            self.focusEnabledBySuite = false
-            WindowManager.shared.activeModel?.focusMode = false
+            guard let self, let target = self.focusTargetModel else { return }
+            self.focusTargetModel = nil
+            target.setFocusMode(false, persist: false)
         }
         observers = [startObs, endObs]
     }
@@ -206,9 +207,19 @@ final class SuiteCoordinator {
             let targetURL = resolveInboxURL(explicitPath: file, model: model)
             do {
                 let relImagePath = try Self.importImageIfPresent(imagePath, nextTo: targetURL)
+                guard relImagePath != nil || text != nil else { return }
                 let formatted = Self.formatInboxBlock(text: text, imageRelativePath: relImagePath, source: source)
-                try Self.appendText(formatted, to: targetURL)
-                let targetModel = openOrFocusFile(targetURL, reloadIfOpen: true, fallbackModel: model)
+                // If an already-open window holds unsaved edits for targetURL, append in memory instead of wiping unsaved changes.
+                let targetModel: DocumentModel
+                if let existing = WindowManager.shared.controllers.first(where: { DocumentModel.sameFile($0.model.fileURL, targetURL) }),
+                   existing.model.isDirty {
+                    existing.model.text += formatted
+                    bringWindowToFront(for: existing.model)
+                    targetModel = existing.model
+                } else {
+                    try Self.appendText(formatted, to: targetURL)
+                    targetModel = openOrFocusFile(targetURL, reloadIfOpen: true, fallbackModel: model)
+                }
                 let lastLine = max(1, targetModel.text.components(separatedBy: .newlines).count)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     NotificationCenter.default.post(
@@ -251,13 +262,16 @@ final class SuiteCoordinator {
         guard let imagePath, !imagePath.isEmpty else { return nil }
         let srcURL = URL(fileURLWithPath: imagePath)
         let fm = FileManager.default
-        guard fm.fileExists(atPath: srcURL.path) else { return nil }
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: srcURL.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
         let allowed = Set(["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"])
         let rawExt = srcURL.pathExtension.lowercased()
         let ext = allowed.contains(rawExt) ? rawExt : "png"
         let assetsDir = targetMarkdown.deletingLastPathComponent().appendingPathComponent("assets", isDirectory: true)
         try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.calendar = Calendar(identifier: .gregorian)
         df.dateFormat = "yyyyMMdd-HHmmss"
         let shortID = String(UUID().uuidString.prefix(6)).lowercased()
         let fileName = "clip-\(df.string(from: date))-\(shortID).\(ext)"
@@ -273,6 +287,8 @@ final class SuiteCoordinator {
         date: Date = Date()
     ) -> String {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.calendar = Calendar(identifier: .gregorian)
         df.dateFormat = "yyyy-MM-dd HH:mm"
         let stamp = df.string(from: date)
         let srcLabel = (source?.isEmpty == false) ? " · 来源：\(source!)" : ""
@@ -296,9 +312,19 @@ final class SuiteCoordinator {
         let fm = FileManager.default
         try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: fileURL.path) {
-            let existing = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
-            let combined = existing.isEmpty ? "# 素材收集\n" + block : existing + block
-            try combined.write(to: fileURL, atomically: true, encoding: .utf8)
+            let raw = try Data(contentsOf: fileURL)
+            if raw.isEmpty {
+                let initial = "# 素材收集\n" + block
+                try initial.write(to: fileURL, atomically: true, encoding: .utf8)
+            } else {
+                guard let existing = String(data: raw, encoding: .utf8)
+                        ?? String(data: raw, encoding: .utf16)
+                        ?? String(data: raw, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))) else {
+                    throw CocoaError(.fileReadInapplicableStringEncoding)
+                }
+                let combined = existing.isEmpty ? "# 素材收集\n" + block : existing + block
+                try combined.write(to: fileURL, atomically: true, encoding: .utf8)
+            }
         } else {
             let initial = "# 素材收集\n" + block
             try initial.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -307,6 +333,7 @@ final class SuiteCoordinator {
 
     /// 文档保存时刷新脱敏只读快照，并在有净增字数时广播写作里程碑（不含任何正文）。
     func recordSave(model: DocumentModel, now: Date = Date()) {
+        guard !DocumentModel.isAutomationRun else { return }
         let dayKey = Self.dayKey(for: now)
         if lastReportedDay != dayKey {
             lastReportedDay = dayKey
@@ -314,9 +341,10 @@ final class SuiteCoordinator {
             lastSessionDeltaByDoc.removeAll()
         }
 
-        let prev = lastSessionDeltaByDoc[model.instanceID] ?? 0
+        let docKey = "\(model.instanceID.uuidString)::\(model.fileURL?.path ?? "untitled")"
+        let prev = lastSessionDeltaByDoc[docKey] ?? 0
         let incremental = max(0, model.sessionDeltaWords - prev)
-        lastSessionDeltaByDoc[model.instanceID] = max(prev, model.sessionDeltaWords)
+        lastSessionDeltaByDoc[docKey] = max(prev, model.sessionDeltaWords)
         todayAccumulatedDelta += incremental
 
         let workspaceName = model.workspaceURL?.lastPathComponent
@@ -409,6 +437,8 @@ final class SuiteCoordinator {
 
     private static func dayKey(for date: Date) -> String {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
         f.dateFormat = "yyyy-MM-dd"
         return f.string(from: date)
     }

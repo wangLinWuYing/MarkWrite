@@ -24,7 +24,8 @@ final class ThemeCenter: ObservableObject {
             switch raw {
             case "light": mapped = .light
             case "dark": mapped = .dark
-            default: mapped = .auto
+            case "system", "auto": mapped = .auto
+            default: return
             }
             if self.mode != mapped {
                 self.set(mapped, broadcast: false)
@@ -36,7 +37,7 @@ final class ThemeCenter: ObservableObject {
         mode = newMode
         Prefs.themeMode = newMode
         apply()
-        if broadcast && Prefs.suiteSyncAppearance && !CommandLine.arguments.contains("--apptest") {
+        if broadcast && Prefs.suiteSyncAppearance && !DocumentModel.isAutomationRun {
             let suiteMode: String
             switch newMode {
             case .auto: suiteMode = "system"

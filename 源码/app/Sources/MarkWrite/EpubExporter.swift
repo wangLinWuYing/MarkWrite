@@ -397,7 +397,7 @@ enum EpubExporter {
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             <dc:identifier id="bookid">urn:uuid:\(uuid)</dc:identifier>
             <dc:title>\(escapeXML(bookTitle))</dc:title>
-            <dc:creator>墨写 MarkWrite</dc:creator>
+            <dc:creator>MarkWrite</dc:creator>
             <dc:language>zh-CN</dc:language>
             <dc:date>\(date)</dc:date>
             <meta property="dcterms:modified">\(date)</meta>

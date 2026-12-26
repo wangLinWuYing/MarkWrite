@@ -18,9 +18,14 @@ struct OpenMarkWriteDocumentIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let expanded = (filePath as NSString).expandingTildeInPath
+        let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .result(dialog: "文件路径不能为空。")
+        }
+        let expanded = (trimmed as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded)
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
             return .result(dialog: "未找到文件：\(url.lastPathComponent)")
         }
         var comps = URLComponents()

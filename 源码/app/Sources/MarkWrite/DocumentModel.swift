@@ -126,7 +126,18 @@ final class DocumentModel: ObservableObject, Identifiable {
         didSet { Prefs.lineNumbersDefault = showLineNumbers }
     }
     @Published var focusMode: Bool = Prefs.focusDefault {
-        didSet { Prefs.focusDefault = focusMode }
+        didSet {
+            if !suppressFocusPersist {
+                Prefs.focusDefault = focusMode
+            }
+        }
+    }
+    private var suppressFocusPersist = false
+
+    func setFocusMode(_ enabled: Bool, persist: Bool) {
+        if !persist { suppressFocusPersist = true }
+        focusMode = enabled
+        suppressFocusPersist = false
     }
     @Published var sessionDeltaWords: Int = 0
     @Published var writingMinutes: Int = 0
@@ -2088,9 +2099,9 @@ final class DocumentModel: ObservableObject, Identifiable {
     }
 
     static let welcomeText = """
-    # 欢迎使用 墨写 🖋️
+    # 欢迎使用 MarkWrite
 
-    墨写是一款为 macOS 打造的原生 Markdown 编辑器：**左侧写作，右侧实时预览**，一切都在本地完成。
+    MarkWrite 是一款为 macOS 打造的原生 Markdown 编辑器：**左侧写作，右侧实时预览**，一切都在本地完成。
 
     ## 快速上手
 

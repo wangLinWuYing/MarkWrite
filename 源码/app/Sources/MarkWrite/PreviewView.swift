@@ -82,9 +82,10 @@ struct PreviewView: NSViewRepresentable {
 
         private func apply() {
             guard loaded, let webView else { return }
-            if lastHTML != pendingHTML {
-                lastHTML = pendingHTML
-                webView.evaluateJavaScript("window.__mw && __mw.render(\(Self.jsonLiteral(pendingHTML)));", completionHandler: nil)
+            let themeName = ThemeCenter.shared.mode.cssName
+            if lastTheme != themeName {
+                lastTheme = themeName
+                webView.evaluateJavaScript("window.__mw && __mw.setTheme('\(themeName)');", completionHandler: nil)
             }
             if lastZoom != pendingZoom {
                 lastZoom = pendingZoom
@@ -95,10 +96,9 @@ struct PreviewView: NSViewRepresentable {
                 let literal = pendingSync ? "true" : "false"
                 webView.evaluateJavaScript("window.__mw && __mw.setSync(\(literal));", completionHandler: nil)
             }
-            let themeName = ThemeCenter.shared.mode.cssName
-            if lastTheme != themeName {
-                lastTheme = themeName
-                webView.evaluateJavaScript("window.__mw && __mw.setTheme('\(themeName)');", completionHandler: nil)
+            if lastHTML != pendingHTML {
+                lastHTML = pendingHTML
+                webView.evaluateJavaScript("window.__mw && __mw.render(\(Self.jsonLiteral(pendingHTML)));", completionHandler: nil)
             }
         }
 

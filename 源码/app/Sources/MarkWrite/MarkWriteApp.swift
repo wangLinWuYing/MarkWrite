@@ -55,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SuiteCoordinator.shared.startObserving()
         ScreenshotMode.maybeSchedule()
         AppSelfCheck.maybeRun()
-        if !CommandLine.arguments.contains("--apptest") { promptRecoveryIfAny() }
+        if !DocumentModel.isAutomationRun { promptRecoveryIfAny() }
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -171,11 +171,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let outline = args.contains("--outline")
         let typewriter = args.contains("--typewriter")
         var themeSet = false
-        if let ti = args.firstIndex(of: "--theme"), ti + 1 < args.count {
+        if retriesLeft == 60, let ti = args.firstIndex(of: "--theme"), ti + 1 < args.count {
+            let persist = !DocumentModel.isAutomationRun
             switch args[ti + 1] {
-            case "light": ThemeCenter.shared.set(.light); themeSet = true
-            case "dark": ThemeCenter.shared.set(.dark); themeSet = true
-            case "auto": ThemeCenter.shared.set(.auto); themeSet = true
+            case "light":
+                ThemeCenter.shared.set(.light, broadcast: persist)
+                themeSet = true
+            case "dark":
+                ThemeCenter.shared.set(.dark, broadcast: persist)
+                themeSet = true
+            case "auto":
+                ThemeCenter.shared.set(.auto, broadcast: persist)
+                themeSet = true
             default: break
             }
         }
@@ -297,7 +304,7 @@ struct MarkWriteCommands: Commands {
                 .keyboardShortcut("c", modifiers: [.command, .option])
             Button("收藏选中内容到 ClipStack 短语") { SuiteCoordinator.sendSelectionToClipStack() }
             Button("从 ClipStack 检索工作区素材…") { SuiteCoordinator.openClipStackWorkspaceSearch() }
-                .keyboardShortcut("v", modifiers: [.command, .option])
+                .keyboardShortcut("v", modifiers: [.command, .option, .shift])
         }
         // 关窗 / 关闭全部：replacing: .saveItem 会把系统自带的「关闭 ⌘W」整组换掉，
         // 不补回来就只剩标题栏那个红点可点，⌘W 完全没反应。
