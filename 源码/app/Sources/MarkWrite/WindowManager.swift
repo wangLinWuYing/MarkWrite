@@ -110,7 +110,7 @@ final class WindowManager: NSObject {
         window.isReleasedWhenClosed = false
         window.tabbingIdentifier = WindowManager.tabID
         window.contentView = hosting
-        window.title = "\(model.displayName) — 墨写"
+        window.title = "\(model.displayName) — MarkWrite"
         controller.attach(window)
         controllers.append(controller)
         if asTab, let anchor, anchor.tabbingIdentifier == WindowManager.tabID {
@@ -513,7 +513,7 @@ final class WindowController: NSObject, NSWindowDelegate {
 
     func refreshTitle() {
         guard let window else { return }
-        window.title = "\(model.displayName) — 墨写"
+        window.title = "\(model.displayName) — MarkWrite"
         window.isDocumentEdited = model.isDirty
     }
 

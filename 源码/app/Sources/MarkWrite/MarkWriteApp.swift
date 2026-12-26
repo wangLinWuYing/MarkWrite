@@ -21,7 +21,7 @@ struct MarkWriteApp: App {
     @StateObject private var mainModel = DocumentModel()
 
     var body: some Scene {
-        Window("墨写 MarkWrite", id: "main") {
+        Window("MarkWrite", id: "main") {
             ContentView(model: mainModel)
                 .onAppear { WindowManager.shared.registerMainModel(mainModel) }
                 .onOpenURL { url in
@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .utility).async { _ = MwAssets.shared }
         applyLaunchArguments(retriesLeft: 60)
         ThemeCenter.shared.apply()
+        ThemeCenter.shared.startObservingSuiteAppearance()
         SuiteCoordinator.shared.startObserving()
         ScreenshotMode.maybeSchedule()
         AppSelfCheck.maybeRun()

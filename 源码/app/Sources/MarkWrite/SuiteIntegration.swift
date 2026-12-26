@@ -321,7 +321,7 @@ final class SuiteCoordinator {
 
         let workspaceName = model.workspaceURL?.lastPathComponent
             ?? model.fileURL?.deletingLastPathComponent().lastPathComponent
-            ?? "墨写"
+            ?? "MarkWrite"
 
         if Prefs.suiteSnapshotEnabled {
             let snap = SuiteWritingSnapshot(
@@ -368,7 +368,7 @@ final class SuiteCoordinator {
         let selected = (tv.string as NSString).substring(with: range)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !selected.isEmpty else { return }
-        let group = WindowManager.shared.activeModel?.workspaceURL?.lastPathComponent ?? "墨写"
+        let group = WindowManager.shared.activeModel?.workspaceURL?.lastPathComponent ?? "MarkWrite"
         var comps = URLComponents()
         comps.scheme = "clipstack"
         comps.host = "save-snippet"

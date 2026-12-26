@@ -1,16 +1,55 @@
 import AppKit
 import WebKit
 
-// MARK: - 主题中心（跟随系统 / 浅色 / 深色；编辑区外观与预览 CSS 联动）
+// MARK: - 主题中心（跟随系统 / 浅色 / 深色；编辑区外观、预览 CSS 与素序 SuSuite 跨应用联动）
 
 final class ThemeCenter: ObservableObject {
     static let shared = ThemeCenter()
-    @Published var mode: ThemeMode = Prefs.themeMode
+    static let suiteAppearanceNotification = Notification.Name("com.wanglinwuying.suite.appearance.changed")
 
-    func set(_ newMode: ThemeMode) {
+    @Published var mode: ThemeMode = Prefs.themeMode
+    private var suiteObserver: NSObjectProtocol?
+
+    func startObservingSuiteAppearance() {
+        guard suiteObserver == nil else { return }
+        suiteObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.suiteAppearanceNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, Prefs.suiteSyncAppearance else { return }
+            if let source = note.userInfo?["source"] as? String, source == "MarkWrite" { return }
+            guard let raw = note.userInfo?["mode"] as? String else { return }
+            let mapped: ThemeMode
+            switch raw {
+            case "light": mapped = .light
+            case "dark": mapped = .dark
+            default: mapped = .auto
+            }
+            if self.mode != mapped {
+                self.set(mapped, broadcast: false)
+            }
+        }
+    }
+
+    func set(_ newMode: ThemeMode, broadcast: Bool = true) {
         mode = newMode
         Prefs.themeMode = newMode
         apply()
+        if broadcast && Prefs.suiteSyncAppearance && !CommandLine.arguments.contains("--apptest") {
+            let suiteMode: String
+            switch newMode {
+            case .auto: suiteMode = "system"
+            case .light: suiteMode = "light"
+            case .dark: suiteMode = "dark"
+            }
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.suiteAppearanceNotification,
+                object: nil,
+                userInfo: ["mode": suiteMode, "source": "MarkWrite"],
+                deliverImmediately: true
+            )
+        }
     }
 
     /// 应用到整个应用（含后续新建窗口）与已注册的预览 WebView

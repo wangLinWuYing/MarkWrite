@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var focusMode: Bool = Prefs.focusDefault
     @State private var suiteAutoFocus: Bool = Prefs.suiteAutoFocus
     @State private var suiteSnapshot: Bool = Prefs.suiteSnapshotEnabled
+    @State private var suiteSyncAppearance: Bool = Prefs.suiteSyncAppearance
 
     /// 把字号偏好同步给所有已经开着的窗口 —— 设置窗口里的「默认字号」说的是
     /// 「以后新建的窗口」，可用户拖完滑杆、回到当前窗口却纹丝不动，
@@ -127,8 +128,15 @@ struct SettingsView: View {
                     }
                 ))
             }
-            Section("LocalSuite 生态协同") {
+            Section("素序 · SuSuite 生态协同") {
                 MarkWriteSuiteStripView()
+                Toggle("同步素序外观模式（跟随系统 / 浅色 / 深色）", isOn: Binding(
+                    get: { suiteSyncAppearance },
+                    set: {
+                        suiteSyncAppearance = $0
+                        Prefs.suiteSyncAppearance = $0
+                    }
+                ))
                 Toggle("随 CalendarTodo 专注番茄钟自动进入专注模式", isOn: Binding(
                     get: { suiteAutoFocus },
                     set: {
@@ -169,6 +177,7 @@ struct SettingsView: View {
             focusMode = Prefs.focusDefault
             suiteAutoFocus = Prefs.suiteAutoFocus
             suiteSnapshot = Prefs.suiteSnapshotEnabled
+            suiteSyncAppearance = Prefs.suiteSyncAppearance
         }
     }
 }
@@ -183,7 +192,7 @@ private struct MarkWriteSuiteStripView: View {
     private let members: [Member] = [
         .init(id: "clipstack", name: "ClipStack", symbol: "doc.on.clipboard"),
         .init(id: "calendartodo", name: "CalendarTodo", symbol: "calendar"),
-        .init(id: "markwrite", name: "墨写", symbol: "doc.text"),
+        .init(id: "markwrite", name: "MarkWrite", symbol: "doc.text"),
         .init(id: "activitylogger", name: "ActivityLogger", symbol: "chart.bar.xaxis")
     ]
 

@@ -1,4 +1,4 @@
-# 墨写 MarkWrite
+# MarkWrite
 
 **中文** | [English](README_EN.md)
 
@@ -113,16 +113,16 @@ MW="./源码/app/dist/墨写.app/Contents/MacOS/MarkWrite"
 
 预览使用随应用打包的 [KaTeX](源码/app/Vendor/mw-assets/licenses/LICENSE.katex) 和 [Mermaid](源码/app/Vendor/mw-assets/licenses/LICENSE.mermaid)。两者的许可证随源码保留。
 
-## LocalSuite 原生效率生态
+## 素序 · SuSuite 原生效率生态
 
-墨写属于零依赖、纯本地 macOS 效率四件套 [LocalSuite](https://wanglinwuying.github.io/LocalSuite/)（[总览仓库](https://github.com/wangLinWuYing/LocalSuite)），可完全独立使用，也可与同系列三款原生工具通过 `markwrite://`、`DistributedNotificationCenter` 与脱敏字数快照自动联动：
+MarkWrite 属于零依赖、纯本地 macOS 效率四件套 [素序 · SuSuite](https://wanglinwuying.github.io/LocalSuite/)（[总览仓库](https://github.com/wangLinWuYing/LocalSuite)），可完全独立使用，也可与同系列三款原生工具通过 `markwrite://`、`DistributedNotificationCenter` 与脱敏字数快照自动联动，并支持跨应用浅色/深色外观同步：
 
-| 应用 | 定位 | 与墨写的联动 |
+| 应用 | 定位 | 与 MarkWrite 的联动 |
 | --- | --- | --- |
-| [ClipStack](https://github.com/wangLinWuYing/ClipStack) | 剪贴板历史 · OCR · 粘贴栈 | `⌘K` 一键追加到墨写 `素材收集.md`；墨写内一键收藏选中段落到 ClipStack 短语 |
-| [CalendarTodo](https://github.com/wangLinWuYing/CalendarTodo) | 屏幕边缘日程 · 待办 · 番茄钟 | 开启专注时墨写自动切入专注模式；三合一周报导出后自动用墨写打开 |
-| **墨写 MarkWrite**（当前） | 中文长篇 Markdown 写作 · EPUB | 支持 `markwrite://open` / `append` / `focus`，仅输出不含正文的脱敏字数快照 |
-| [ActivityLogger](https://github.com/wangLinWuYing/ActivityLogger) | 加密操作节奏 · 专注块 · 复盘 | 自动识别墨写归类并记录脱敏写作里程碑（不含正文） |
+| [ClipStack](https://github.com/wangLinWuYing/ClipStack) | 剪贴板历史 · OCR · 粘贴栈 | `⌘K` 一键追加到 MarkWrite `素材收集.md`；MarkWrite 内一键收藏选中段落到 ClipStack 短语 |
+| [CalendarTodo](https://github.com/wangLinWuYing/CalendarTodo) | 屏幕边缘日程 · 待办 · 番茄钟 | 开启专注时 MarkWrite 自动切入专注模式；三合一周报导出后自动用 MarkWrite 打开 |
+| **MarkWrite**（当前） | 中文长篇 Markdown 写作 · EPUB | 支持 `markwrite://open` / `append` / `focus`，仅输出不含正文的脱敏字数快照 |
+| [ActivityLogger](https://github.com/wangLinWuYing/ActivityLogger) | 加密操作节奏 · 专注块 · 复盘 | 自动识别 MarkWrite 归类并记录脱敏写作里程碑（不含正文） |
 
 ## 许可证
 

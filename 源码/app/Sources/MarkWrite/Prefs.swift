@@ -103,12 +103,18 @@ enum Prefs {
         set { d.set(newValue, forKey: "mw.suiteAutoFocus") }
     }
 
-    /// LocalSuite 生态联动：保存时输出不含正文的脱敏字数快照（widget-snapshot.json）
+    /// SuSuite 生态联动：保存时输出不含正文的脱敏字数快照（widget-snapshot.json）
     static var suiteSnapshotEnabled: Bool {
         get { d.object(forKey: "mw.suiteSnapshotEnabled") == nil ? true : d.bool(forKey: "mw.suiteSnapshotEnabled") }
         set {
             d.set(newValue, forKey: "mw.suiteSnapshotEnabled")
             if !newValue { SuiteWritingSnapshot.remove() }
         }
+    }
+
+    /// SuSuite 生态联动：与其它素序应用同步浅色 / 深色 / 跟随系统外观
+    static var suiteSyncAppearance: Bool {
+        get { d.object(forKey: "mw.suiteSyncAppearance") == nil ? true : d.bool(forKey: "mw.suiteSyncAppearance") }
+        set { d.set(newValue, forKey: "mw.suiteSyncAppearance") }
     }
 }
