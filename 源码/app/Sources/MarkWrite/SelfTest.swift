@@ -1452,6 +1452,12 @@ func runSelfTestAndExit() -> Never {
         try? SuiteWritingSnapshot.write(sampleSnap, to: snapFile)
         let decodedSnap = (try? Data(contentsOf: snapFile)).flatMap { try? JSONDecoder().decode(SuiteWritingSnapshot.self, from: $0) }
         report(decodedSnap == sampleSnap, "脱敏写作快照序列化与反序列化一致")
+        let searchURL = SuiteCoordinator.clipStackWorkspaceSearchURL(workspaceName: "潮汐邮局")
+        report(searchURL?.scheme == "clipstack" && searchURL?.host == "search" && searchURL?.absoluteString.contains("q=") == true,
+               "MarkWrite 工作区素材检索构造 clipstack://search URL")
+        let quickURL = SuiteCoordinator.clipStackWorkspaceSearchURL(workspaceName: nil)
+        report(quickURL?.absoluteString == "clipstack://quick",
+               "无工作区时降级构造 clipstack://quick URL")
     }
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")

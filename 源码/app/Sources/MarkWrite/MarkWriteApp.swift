@@ -296,6 +296,8 @@ struct MarkWriteCommands: Commands {
             Button("复制为 HTML") { activeModel?.copyHTMLToClipboard() }
                 .keyboardShortcut("c", modifiers: [.command, .option])
             Button("收藏选中内容到 ClipStack 短语") { SuiteCoordinator.sendSelectionToClipStack() }
+            Button("从 ClipStack 检索工作区素材…") { SuiteCoordinator.openClipStackWorkspaceSearch() }
+                .keyboardShortcut("v", modifiers: [.command, .option])
         }
         // 关窗 / 关闭全部：replacing: .saveItem 会把系统自带的「关闭 ⌘W」整组换掉，
         // 不补回来就只剩标题栏那个红点可点，⌘W 完全没反应。

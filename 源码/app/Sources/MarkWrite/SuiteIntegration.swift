@@ -381,6 +381,27 @@ final class SuiteCoordinator {
         }
     }
 
+    /// 构造从 ClipStack 检索当前工作区素材/短语的 URL。
+    static func clipStackWorkspaceSearchURL(workspaceName: String?) -> URL? {
+        let trimmed = workspaceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var comps = URLComponents()
+        comps.scheme = "clipstack"
+        if trimmed.isEmpty {
+            comps.host = "quick"
+        } else {
+            comps.host = "search"
+            comps.queryItems = [URLQueryItem(name: "q", value: trimmed)]
+        }
+        return comps.url
+    }
+
+    /// 写作时一键唤起 ClipStack 检索当前工作区素材或短语。
+    static func openClipStackWorkspaceSearch() {
+        let workspaceName = WindowManager.shared.activeModel?.workspaceURL?.lastPathComponent
+        guard let url = clipStackWorkspaceSearchURL(workspaceName: workspaceName) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     static func isSchemeInstalled(_ scheme: String) -> Bool {
         guard let url = URL(string: "\(scheme)://") else { return false }
         return NSWorkspace.shared.urlForApplication(toOpen: url) != nil
