@@ -203,7 +203,7 @@ struct SettingsView: View {
                         .foregroundColor(.secondary)
                 }
                 HStack(spacing: 8) {
-                    Text("当前版本 v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "4.7.0")")
+                    Text("当前版本 v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "4.8.0")")
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                     Spacer()

@@ -78,6 +78,13 @@ struct ContentView: View {
 
 private struct WritingFormatBar: View {
     @ObservedObject var model: DocumentModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var adaptiveVermilion: Color {
+        colorScheme == .dark
+            ? Color(red: 0.910, green: 0.420, blue: 0.365)
+            : Color(red: 0.784, green: 0.235, blue: 0.180)
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -117,7 +124,7 @@ private struct WritingFormatBar: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .foregroundColor(Color(red: 0.784, green: 0.235, blue: 0.180))
+            .foregroundColor(adaptiveVermilion)
             .help("复制带四色矿物釉、外链转文末注与图片图注的公众号富文本，直接粘贴即可")
             .padding(.trailing, 4)
 
@@ -193,6 +200,7 @@ private struct WritingFormatBar: View {
         }
         .buttonStyle(.borderless)
         .foregroundColor(.primary.opacity(0.82))
+        .accessibilityLabel(help)
         .help(help)
     }
 }
@@ -201,9 +209,23 @@ private struct WritingFormatBar: View {
 
 struct StatusBarView: View {
     @ObservedObject var model: DocumentModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var dailyGoal: Int = Prefs.dailyWordGoal
 
     private var readingMinutes: Int {
         max(1, (model.cachedWordCount + 399) / 400)
+    }
+
+    private var adaptiveVermilion: Color {
+        colorScheme == .dark
+            ? Color(red: 0.910, green: 0.420, blue: 0.365)
+            : Color(red: 0.784, green: 0.235, blue: 0.180)
+    }
+
+    private var adaptivePine: Color {
+        colorScheme == .dark
+            ? Color(red: 0.26, green: 0.78, blue: 0.66)
+            : Color(red: 0.118, green: 0.549, blue: 0.463)
     }
 
     var body: some View {
@@ -213,6 +235,7 @@ struct StatusBarView: View {
                     .font(.system(size: 11))
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("显示或隐藏侧栏")
             .help("显示 / 隐藏侧栏（⌘⇧B）")
 
             Circle()
@@ -245,12 +268,40 @@ struct StatusBarView: View {
                 CursorReadoutLabel(cursorState: model.cursorState)
             }
             Spacer()
+            let goalStatus = DailyWordGoalStatus.evaluate(written: model.sessionDeltaWords, goal: dailyGoal)
+            Menu {
+                ForEach([0, 500, 1000, 2000, 3000], id: \.self) { target in
+                    Button(target == 0 ? "关闭每日字数目标" : "每日目标 \(target) 字") {
+                        dailyGoal = target
+                        Prefs.dailyWordGoal = target
+                    }
+                }
+                if goalStatus.isReached {
+                    Divider()
+                    Button("导出今日完稿藏书票 Ex Libris…") {
+                        model.exportExLibrisMilestonePNG()
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: goalStatus.isReached ? "checkmark.seal.fill" : "target")
+                        .font(.system(size: 10.5))
+                    Text(goalStatus.label)
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                }
+                .foregroundColor(goalStatus.isReached ? adaptivePine : .secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("设置温和的每日码字目标，达成后可一键导出藏书票纪念")
+
             Button { model.toggleProofreadSpeech() } label: {
                 Label(model.isSpeakingProofread ? "停止听稿" : "听稿", systemImage: model.isSpeakingProofread ? "stop.circle.fill" : "speaker.wave.2")
                     .font(.system(size: 11.5, weight: .medium))
             }
             .buttonStyle(.borderless)
-            .foregroundColor(model.isSpeakingProofread ? Color(red: 0.784, green: 0.235, blue: 0.180) : .secondary)
+            .foregroundColor(model.isSpeakingProofread ? adaptiveVermilion : .secondary)
             .help("使用系统离线中文语音朗读正文，听出拗口长句与漏字，全程不联网")
             Text("\(model.cachedWordCount) 字 · \(model.cachedCharCount) 字符 · 约 \(readingMinutes) 分钟")
                 .font(.system(size: 12))

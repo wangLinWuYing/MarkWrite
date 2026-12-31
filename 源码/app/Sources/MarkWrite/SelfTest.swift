@@ -1635,6 +1635,13 @@ func runSelfTestAndExit() -> Never {
         report(false, "跨应用 URL：markwrite://card 正确解析灵感资料卡")
     }
 
+    let goalOff = DailyWordGoalStatus.evaluate(written: 300, goal: 0)
+    let goalHalf = DailyWordGoalStatus.evaluate(written: 500, goal: 1000)
+    let goalDone = DailyWordGoalStatus.evaluate(written: 1200, goal: 1000)
+    report(!goalOff.isEnabled && !goalOff.isReached, "每日温和字数目标：关闭时静默不触发")
+    report(goalHalf.isEnabled && !goalHalf.isReached && abs(goalHalf.progress - 0.5) < 0.01, "每日温和字数目标：进行中准确计算进度")
+    report(goalDone.isReached && goalDone.progress == 1.0 && goalDone.label.contains("达成"), "每日温和字数目标：达成后给出温和纪念提示")
+
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

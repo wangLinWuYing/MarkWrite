@@ -32,7 +32,7 @@ struct MarkWriteApp: App {
                     }
                 }
         }
-        .handlesExternalEvents(matching: Set(["markwrite", "open", "append", "focus"]))
+        .handlesExternalEvents(matching: Set(["markwrite", "open", "append", "focus", "card"]))
         .defaultSize(width: 1180, height: 760)
         .commands {
             MarkWriteCommands()
@@ -301,6 +301,13 @@ struct MarkWriteCommands: Commands {
             Button("导出 EPUB（整书）…") { activeModel?.exportEpub() }
             Button("导出长图文卡片（PNG）…") { activeModel?.exportShareCardPNG() }
             Button("导出小红书 3:4 组图（PNG）…") { activeModel?.exportXiaohongshuCarousel() }
+            Button("导出 3:4 书页金句签（PNG）…") { activeModel?.exportQuoteBookmarkPNG() }
+            Button("导出完稿藏书票 Ex Libris（PNG）…") { activeModel?.exportExLibrisMilestonePNG() }
+            Divider()
+            Button("中文成稿体检 & 一键修复") { activeModel?.runManuscriptHealthCheck() }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+            Button("离线语音听稿校对") { activeModel?.toggleProofreadSpeech() }
+                .keyboardShortcut("l", modifiers: [.command, .option])
             Menu("章节时光机（本地快照）") {
                 Button("留存当前快照") { activeModel?.saveChapterSnapshot() }
                 Button("从历史快照恢复…") { activeModel?.promptRestoreChapterSnapshot() }

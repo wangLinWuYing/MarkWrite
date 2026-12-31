@@ -152,4 +152,28 @@ enum Prefs {
         get { d.string(forKey: "mw.authorSignature") ?? "" }
         set { d.set(newValue, forKey: "mw.authorSignature") }
     }
+
+    /// 每日温和码字目标（0 表示关闭；常见预设 500 / 1000 / 2000 / 3000）
+    static var dailyWordGoal: Int {
+        get { max(0, d.integer(forKey: "mw.dailyWordGoal")) }
+        set { d.set(max(0, newValue), forKey: "mw.dailyWordGoal") }
+    }
+}
+
+/// 每日温和码字目标纯计算器（不弹焦虑窗，达成后状态栏轻点即可导出藏书票）
+struct DailyWordGoalStatus: Equatable {
+    let written: Int
+    let goal: Int
+
+    var isEnabled: Bool { goal > 0 }
+    var progress: Double { goal > 0 ? min(1.0, Double(max(0, written)) / Double(goal)) : 0 }
+    var isReached: Bool { goal > 0 && written >= goal }
+    var label: String {
+        guard goal > 0 else { return "设目标" }
+        return isReached ? "今日目标已达成（+\(written)）" : "今日 +\(max(0, written)) / \(goal) 字"
+    }
+
+    static func evaluate(written: Int, goal: Int) -> DailyWordGoalStatus {
+        DailyWordGoalStatus(written: max(0, written), goal: max(0, goal))
+    }
 }
