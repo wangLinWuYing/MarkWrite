@@ -1642,6 +1642,17 @@ func runSelfTestAndExit() -> Never {
     report(goalHalf.isEnabled && !goalHalf.isReached && abs(goalHalf.progress - 0.5) < 0.01, "每日温和字数目标：进行中准确计算进度")
     report(goalDone.isReached && goalDone.progress == 1.0 && goalDone.label.contains("达成"), "每日温和字数目标：达成后给出温和纪念提示")
 
+    let wbWritingDir = FileManager.default.temporaryDirectory.appendingPathComponent("mw-wb-write-\(UUID().uuidString)")
+    let wbBinaryDir = FileManager.default.temporaryDirectory.appendingPathComponent("mw-wb-bin-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: wbWritingDir, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: wbBinaryDir, withIntermediateDirectories: true)
+    try? "# 第一章".write(to: wbWritingDir.appendingPathComponent("ch01.md"), atomically: true, encoding: .utf8)
+    try? Data([0x00, 0x01]).write(to: wbBinaryDir.appendingPathComponent("asset.png"))
+    report(SuiteCoordinator.directoryContainsWritingFiles(wbWritingDir), "工作台目录提示：含 Markdown 稿件的目录正确识别")
+    report(!SuiteCoordinator.directoryContainsWritingFiles(wbBinaryDir), "工作台目录提示：纯非文稿目录静默忽略，不打扰作者")
+    try? FileManager.default.removeItem(at: wbWritingDir)
+    try? FileManager.default.removeItem(at: wbBinaryDir)
+
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

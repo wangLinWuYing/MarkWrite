@@ -106,16 +106,23 @@ struct SuiteWritingSnapshot: Codable, Equatable {
     }
 }
 
-final class SuiteCoordinator {
+struct WorkbenchFolderOffer: Equatable {
+    let name: String
+    let url: URL
+}
+
+final class SuiteCoordinator: ObservableObject {
     static let shared = SuiteCoordinator()
 
     enum EventName {
+        static let projectActivated = Notification.Name("com.wanglinwuying.suite.project.activated")
         static let focusStarted = Notification.Name("com.wanglinwuying.suite.focus.started")
         static let focusEnded = Notification.Name("com.wanglinwuying.suite.focus.ended")
         static let writingMilestone = Notification.Name("com.wanglinwuying.suite.writing.milestone")
         static let presetApplied = Notification.Name("com.wanglinwuying.suite.preset.applied")
     }
 
+    @Published var pendingWorkbenchFolder: WorkbenchFolderOffer?
     private var observers: [NSObjectProtocol] = []
     private weak var focusTargetModel: DocumentModel?
     private var lastReportedDay: String = ""
@@ -144,7 +151,59 @@ final class SuiteCoordinator {
             guard let mode = note.userInfo?["mode"] as? String else { return }
             Self.applyScenePreset(mode)
         }
-        observers = [startObs, endObs, presetObs]
+        let projectObs = dnc.addObserver(forName: EventName.projectActivated, object: nil, queue: .main) { [weak self] note in
+            guard let self else { return }
+            guard let rawName = note.userInfo?["projectName"] as? String,
+                  let rawPath = note.userInfo?["rootPath"] as? String else { return }
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, path.hasPrefix("/") else { return }
+            let folderURL = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard Self.directoryContainsWritingFiles(folderURL) else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let current = WindowManager.shared.activeModel?.effectiveWorkspaceURL?.standardizedFileURL
+                    if current != folderURL {
+                        self.pendingWorkbenchFolder = WorkbenchFolderOffer(name: String(name.prefix(60)), url: folderURL)
+                    }
+                }
+            }
+        }
+        observers = [startObs, endObs, presetObs, projectObs]
+    }
+
+    /// 轻量检测目录（最多扫描 2 层 / 200 项）是否包含 Markdown 或纯文本稿件，避免切到纯代码/媒体目录时打扰作者。
+    static func directoryContainsWritingFiles(_ root: URL, maxEntries: Int = 200) -> Bool {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else { return false }
+        let writingExts: Set<String> = ["md", "markdown", "mdown", "txt"]
+        var checked = 0
+        var queue: [(URL, Int)] = [(root, 0)]
+        while !queue.isEmpty && checked < maxEntries {
+            let (dir, depth) = queue.removeFirst()
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isHiddenKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for item in items {
+                checked += 1
+                if checked > maxEntries { return false }
+                let ext = item.pathExtension.lowercased()
+                if writingExts.contains(ext) { return true }
+                if depth < 1,
+                   let vals = try? item.resourceValues(forKeys: [.isDirectoryKey]),
+                   vals.isDirectory == true {
+                    let folderName = item.lastPathComponent
+                    if folderName != "node_modules" && folderName != "target" && folderName != ".build" {
+                        queue.append((item, depth + 1))
+                    }
+                }
+            }
+        }
+        return false
     }
 
     static func applyScenePreset(_ mode: String) {

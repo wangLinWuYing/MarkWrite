@@ -5,6 +5,7 @@ import AppKit
 
 struct FileSidebarView: View {
     @ObservedObject var model: DocumentModel
+    @ObservedObject private var suite = SuiteCoordinator.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -73,6 +74,40 @@ struct FileSidebarView: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 7)
+
+            if let offer = suite.pendingWorkbenchFolder,
+               offer.url.standardizedFileURL != model.effectiveWorkspaceURL?.standardizedFileURL {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.accentColor)
+                    Text("工作台：\(offer.name)")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Button("切到此目录") {
+                        model.setWorkspace(offer.url)
+                        suite.pendingWorkbenchFolder = nil
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.accentColor)
+                    Button {
+                        suite.pendingWorkbenchFolder = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("忽略本次工作台目录提示")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.10)))
+                .padding(.horizontal, 8)
+                .padding(.bottom, 7)
+            }
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
