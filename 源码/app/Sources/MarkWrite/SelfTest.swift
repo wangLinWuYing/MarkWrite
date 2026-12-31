@@ -1507,6 +1507,14 @@ func runSelfTestAndExit() -> Never {
                      renderMs, word10Ms, span10Ms, search100Ms, crc10MBMs,
                      renderedHTML.count, wcSum, spanLoc, hitTotal, crc))
     }
+
+    print("")
+    print("== 公众号 / 知乎内联排版 ==")
+    let sampleBody = MarkdownRenderer.render("## 第一章\n\n海风吹过**石阶**。\n\n> 旧信封上的邮戳。")
+    let wechatOut = HTMLTemplate.wechatInlineHTML(from: sampleBody)
+    report(wechatOut.contains("<section style="), "公众号容器带内联字体与行距")
+    report(wechatOut.contains("border-left:3px solid #C83C2E"), "二级标题与引用带朱砂红内联样式")
+    report(wechatOut.contains("font-size:15.5px"), "正文段落含舒适中文行距内联样式")
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

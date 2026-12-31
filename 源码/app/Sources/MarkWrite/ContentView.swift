@@ -9,6 +9,10 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if !model.readingMode && !model.focusMode {
+                WritingFormatBar(model: model)
+                Divider()
+            }
             HSplitView {
                 if model.sidebarVisible {
                     FileSidebarView(model: model)
@@ -67,6 +71,78 @@ struct ContentView: View {
             }
         }
         return true
+    }
+}
+
+// MARK: - 轻排版工具栏（无需记忆 Markdown 语法，点击即可排版，阅读/专注模式自动隐藏）
+
+private struct WritingFormatBar: View {
+    @ObservedObject var model: DocumentModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            formatButton("H1", help: "一级标题") { FormatAction.post(.h1) }
+            formatButton("H2", help: "二级标题") { FormatAction.post(.h2) }
+            formatButton("H3", help: "三级标题") { FormatAction.post(.h3) }
+
+            Divider().frame(height: 14).padding(.horizontal, 4)
+
+            iconButton("bold", help: "加粗（⌘B）") { FormatAction.post(.bold) }
+            iconButton("italic", help: "斜体（⌘I）") { FormatAction.post(.italic) }
+            iconButton("strikethrough", help: "删除线") { FormatAction.post(.strike) }
+            iconButton("text.quote", help: "引用块") { FormatAction.post(.quote) }
+            iconButton("list.bullet", help: "无序列表") { FormatAction.post(.ul) }
+            iconButton("list.number", help: "有序列表") { FormatAction.post(.ol) }
+            iconButton("link", help: "插入链接（⌘K）") { FormatAction.post(.link) }
+            iconButton("chevron.left.forwardslash.chevron.right", help: "行内代码") { FormatAction.post(.code) }
+
+            Spacer()
+
+            Button {
+                model.copyWeChatHTMLToClipboard()
+            } label: {
+                Label("复制公众号排版", systemImage: "doc.on.doc")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            .foregroundColor(Color(red: 0.784, green: 0.235, blue: 0.180))
+            .help("复制带完整内联样式的中文排版，可直接粘贴至微信公众号或知乎")
+            .padding(.trailing, 4)
+
+            Button {
+                model.togglePreview()
+            } label: {
+                Image(systemName: model.showPreview ? "rectangle.righthalf.inset.filled" : "rectangle.split.2x1")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.borderless)
+            .help("显示 / 隐藏实时预览（⌘⇧V）")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 30)
+        .background(.bar)
+    }
+
+    private func formatButton(_ label: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .frame(minWidth: 24, minHeight: 22)
+        }
+        .buttonStyle(.borderless)
+        .foregroundColor(.primary.opacity(0.82))
+        .help(help)
+    }
+
+    private func iconButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11.5, weight: .medium))
+                .frame(width: 24, height: 22)
+        }
+        .buttonStyle(.borderless)
+        .foregroundColor(.primary.opacity(0.82))
+        .help(help)
     }
 }
 

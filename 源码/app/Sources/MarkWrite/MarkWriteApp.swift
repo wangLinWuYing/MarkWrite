@@ -302,7 +302,9 @@ struct MarkWriteCommands: Commands {
             Divider()
             Button("复制为 HTML") { activeModel?.copyHTMLToClipboard() }
                 .keyboardShortcut("c", modifiers: [.command, .option])
-            Button("收藏选中内容到 ClipStack 短语") { SuiteCoordinator.sendSelectionToClipStack() }
+            Button("复制为公众号 / 知乎排版") { activeModel?.copyWeChatHTMLToClipboard() }
+                .keyboardShortcut("w", modifiers: [.command, .option, .shift])
+            Button("收藏选中内容到 ClipStack 信息卡") { SuiteCoordinator.sendSelectionToClipStack() }
             Button("从 ClipStack 检索工作区素材…") { SuiteCoordinator.openClipStackWorkspaceSearch() }
                 .keyboardShortcut("v", modifiers: [.command, .option, .shift])
         }

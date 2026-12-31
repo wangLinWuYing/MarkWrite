@@ -1743,6 +1743,25 @@ final class DocumentModel: ObservableObject, Identifiable {
         }
     }
 
+    /// 一键复制为微信公众号 / 知乎可直接粘贴的富文本排版（全内联样式，无需外部排版网站）
+    func copyWeChatHTMLToClipboard() {
+        let snapshot = text
+        let sourceDir = fileURL?.deletingLastPathComponent()
+        let rawBody = inlineLocalImages(MarkdownRenderer.render(snapshot), docDir: sourceDir)
+        beginExportRender(body: rawBody) { [weak self] renderer, body in
+            defer { if self == nil { renderer.tearDown() } }
+            let wechatHTML = HTMLTemplate.wechatInlineHTML(from: body)
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            if let data = wechatHTML.data(using: .utf8) {
+                pb.setData(data, forType: .html)
+            }
+            pb.setString(snapshot, forType: .string)
+            self?.cursorInfo = "已复制为公众号 / 知乎排版，直接粘贴即可"
+            self?.endExport(renderer)
+        }
+    }
+
     func revealInFinder() {
         guard let url = fileURL else {
             presentError("先保存文档", "保存后才能在访达中定位。")

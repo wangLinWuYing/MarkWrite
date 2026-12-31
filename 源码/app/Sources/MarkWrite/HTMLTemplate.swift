@@ -60,6 +60,35 @@ enum HTMLTemplate {
         return wrapPage(title: title, body: body, style: style, scripts: "")
     }
 
+    /// 微信公众号 / 知乎富文本粘贴专用：所有核心排版样式全部内联到标签 style 属性，
+    /// 避免公众号后台清空 <style> 导致排版失效。采用素序朱砂红与中文长文舒适行距。
+    static func wechatInlineHTML(from body: String) -> String {
+        let replacements: [(pattern: String, template: String)] = [
+            ("<h1([^>]*)>", "<h1$1 style=\"font-size:22px;font-weight:700;color:#1B1C1E;line-height:1.4;margin:28px 0 14px;padding-bottom:8px;border-bottom:1px solid #E8E3D9;\">"),
+            ("<h2([^>]*)>", "<h2$1 style=\"font-size:19px;font-weight:700;color:#1B1C1E;line-height:1.45;margin:26px 0 12px;padding-left:10px;border-left:3px solid #C83C2E;\">"),
+            ("<h3([^>]*)>", "<h3$1 style=\"font-size:17px;font-weight:600;color:#2C2E33;line-height:1.5;margin:22px 0 10px;\">"),
+            ("<p([^>]*)>", "<p$1 style=\"font-size:15.5px;color:#2C2E33;line-height:1.85;margin:0 0 16px;letter-spacing:0.02em;text-align:justify;\">"),
+            ("<blockquote([^>]*)>", "<blockquote$1 style=\"margin:18px 0;padding:12px 16px;background:#F7F5F0;border-left:3px solid #C83C2E;color:#52555B;border-radius:4px;\">"),
+            ("<ul([^>]*)>", "<ul$1 style=\"margin:0 0 16px;padding-left:22px;color:#2C2E33;line-height:1.8;\">"),
+            ("<ol([^>]*)>", "<ol$1 style=\"margin:0 0 16px;padding-left:22px;color:#2C2E33;line-height:1.8;\">"),
+            ("<li([^>]*)>", "<li$1 style=\"margin:6px 0;font-size:15.5px;\">"),
+            ("<strong([^>]*)>", "<strong$1 style=\"font-weight:700;color:#1B1C1E;\">"),
+            ("<hr([^>]*)>", "<hr$1 style=\"border:none;border-top:1px solid #E4DFD5;margin:26px 0;\">"),
+            ("<pre([^>]*)>", "<pre$1 style=\"background:#F5F2EB;padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13.5px;line-height:1.65;margin:16px 0;\">"),
+            ("<code([^>]*)>", "<code$1 style=\"font-family:Menlo,Monaco,Consolas,monospace;font-size:13.5px;background:#F2EFE8;color:#A83024;padding:2px 5px;border-radius:4px;\">"),
+            ("<img([^>]*)>", "<img$1 style=\"max-width:100%;height:auto;border-radius:6px;margin:14px auto;display:block;\">")
+        ]
+
+        var html = body
+        for item in replacements {
+            if let regex = try? NSRegularExpression(pattern: item.pattern, options: [.caseInsensitive]) {
+                let range = NSRange(html.startIndex..., in: html)
+                html = regex.stringByReplacingMatches(in: html, options: [], range: range, withTemplate: item.template)
+            }
+        }
+        return "<section style=\"font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;color:#2C2E33;line-height:1.85;\">\(html)</section>"
+    }
+
     private static let cachedPreviewShell: String = {
         var style = css
         if let katexCSS = MwAssets.shared.katexCSS {

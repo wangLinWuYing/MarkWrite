@@ -194,10 +194,11 @@ private struct MarkWriteSuiteStripView: View {
     @State private var resolvedApps: [String: (url: URL, icon: NSImage)] = [:]
 
     private let members: [Member] = [
+        .init(id: "suworkbench", name: "工作台", symbol: "square.grid.2x2", mineralColor: Color(red: 0.169, green: 0.357, blue: 0.471)),
         .init(id: "clipstack", name: "ClipStack", symbol: "doc.on.clipboard", mineralColor: Color(red: 0.114, green: 0.435, blue: 0.886)),
         .init(id: "calendartodo", name: "CalendarTodo", symbol: "calendar", mineralColor: Color(red: 0.875, green: 0.420, blue: 0.153)),
         .init(id: "markwrite", name: "MarkWrite", symbol: "doc.text", mineralColor: Color(red: 0.784, green: 0.235, blue: 0.180)),
-        .init(id: "activitylogger", name: "ActivityLogger", symbol: "chart.bar.xaxis", mineralColor: Color(red: 0.118, green: 0.549, blue: 0.463))
+        .init(id: "activitylogger", name: "素时账本", symbol: "chart.bar.xaxis", mineralColor: Color(red: 0.118, green: 0.549, blue: 0.463))
     ]
 
     var body: some View {
