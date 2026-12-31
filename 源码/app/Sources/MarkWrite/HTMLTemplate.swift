@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 // MARK: - 离线资源加载（KaTeX / Mermaid，来自 app Resources/mw-assets；缺失时优雅降级）
@@ -87,6 +88,168 @@ enum HTMLTemplate {
             }
         }
         return "<section style=\"font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;color:#2C2E33;line-height:1.85;\">\(html)</section>"
+    }
+
+    /// 小红书 / 朋友圈「素瓷长图文卡片」PNG 渲染器（1080px 宽，自适应正文高度，纯原生零依赖）
+    static func renderShareCardPNG(title: String, markdown: String) -> Data? {
+        let width: CGFloat = 1080
+        let padX: CGFloat = 96
+        let contentWidth = width - padX * 2
+
+        // 将 Markdown 清洗为干净的阅读段落，去掉原始符号便于大众读者直接分享
+        let cleanedBody = plainReadingText(from: markdown, stripTitle: title)
+        let displayText = cleanedBody.isEmpty ? "（当前文稿暂无正文内容）" : cleanedBody
+
+        let titleFont = NSFont(name: "Songti SC", size: 54) ?? NSFont.systemFont(ofSize: 48, weight: .semibold)
+        let bodyFont = NSFont.systemFont(ofSize: 30, weight: .regular)
+        let metaFont = NSFont.systemFont(ofSize: 22, weight: .medium)
+
+        let titlePara = NSMutableParagraphStyle()
+        titlePara.lineSpacing = 12
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: titleFont,
+            .foregroundColor: NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1),
+            .paragraphStyle: titlePara
+        ]
+
+        let bodyPara = NSMutableParagraphStyle()
+        bodyPara.lineSpacing = 16
+        bodyPara.paragraphSpacing = 22
+        let bodyAttrs: [NSAttributedString.Key: Any] = [
+            .font: bodyFont,
+            .foregroundColor: NSColor(calibratedRed: 0.180, green: 0.188, blue: 0.204, alpha: 1),
+            .paragraphStyle: bodyPara
+        ]
+
+        let titleRect = NSString(string: title).boundingRect(
+            with: NSSize(width: contentWidth, height: 400),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: titleAttrs
+        )
+        let bodyRect = NSString(string: displayText).boundingRect(
+            with: NSSize(width: contentWidth, height: 12000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: bodyAttrs
+        )
+
+        let topMargin: CGFloat = 112
+        let titleH = ceil(titleRect.height)
+        let bodyH = min(11500, ceil(bodyRect.height))
+        let footerH: CGFloat = 170
+        let totalHeight = max(1350, Int(ceil(topMargin + titleH + 64 + bodyH + footerH)))
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(width),
+            pixelsHigh: totalHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: width, height: CGFloat(totalHeight))
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = ctx
+
+        let porcelain = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+        let cardBg = NSColor.white.withAlphaComponent(0.78)
+        let vermilion = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
+        let hairline = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.10)
+        let muted = NSColor(calibratedRed: 0.43, green: 0.44, blue: 0.47, alpha: 1)
+
+        porcelain.setFill()
+        NSRect(x: 0, y: 0, width: width, height: CGFloat(totalHeight)).fill()
+
+        let cardRect = NSRect(x: 44, y: 44, width: width - 88, height: CGFloat(totalHeight) - 88)
+        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 24, yRadius: 24)
+        cardBg.setFill()
+        cardPath.fill()
+        hairline.setStroke()
+        cardPath.lineWidth = 1.5
+        cardPath.stroke()
+
+        // 顶部朱砂细饰线
+        vermilion.setFill()
+        NSRect(x: padX, y: CGFloat(totalHeight) - 88, width: 56, height: 5).fill()
+
+        // 标题
+        let titleY = CGFloat(totalHeight) - topMargin - titleH
+        NSString(string: title).draw(in: NSRect(x: padX, y: titleY, width: contentWidth, height: titleH), withAttributes: titleAttrs)
+
+        // 分隔细线
+        let dividerY = titleY - 28
+        hairline.setFill()
+        NSRect(x: padX, y: dividerY, width: contentWidth, height: 1.5).fill()
+
+        // 正文
+        let bodyY = dividerY - 36 - bodyH
+        NSString(string: displayText).draw(in: NSRect(x: padX, y: bodyY, width: contentWidth, height: bodyH), withAttributes: bodyAttrs)
+
+        // 底部素序墨写印记
+        let footerY: CGFloat = 78
+        let sealRect = NSRect(x: padX, y: footerY, width: 46, height: 46)
+        let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: 8, yRadius: 8)
+        vermilion.setFill()
+        sealPath.fill()
+        let sealPara = NSMutableParagraphStyle()
+        sealPara.alignment = .center
+        NSString(string: "墨").draw(
+            in: NSRect(x: padX, y: footerY + 8, width: 46, height: 30),
+            withAttributes: [
+                .font: NSFont(name: "Songti SC", size: 24) ?? NSFont.systemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: sealPara
+            ]
+        )
+
+        let wordCount = MarkdownRenderer.wordCount(markdown)
+        NSString(string: "墨写 MarkWrite · 共 \(wordCount) 字").draw(
+            in: NSRect(x: padX + 60, y: footerY + 10, width: 640, height: 28),
+            withAttributes: [.font: metaFont, .foregroundColor: muted]
+        )
+
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    private static func plainReadingText(from markdown: String, stripTitle: String) -> String {
+        var lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        // 去掉 YAML front matter
+        if lines.first?.trimmingCharacters(in: .whitespaces) == "---" {
+            if let endIdx = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) {
+                lines.removeSubrange(0...endIdx)
+            }
+        }
+        var out: [String] = []
+        var skippedFirstTitle = false
+        for raw in lines {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") { continue }
+            if line.hasPrefix("#") {
+                let heading = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                if !skippedFirstTitle && heading == stripTitle {
+                    skippedFirstTitle = true
+                    continue
+                }
+                line = "【\(heading)】"
+            } else if line.hasPrefix("> ") {
+                line = "「" + line.dropFirst(2) + "」"
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                line = "· " + line.dropFirst(2)
+            }
+            line = line
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "~~", with: "")
+                .replacingOccurrences(of: "`", with: "")
+            out.append(line)
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static let cachedPreviewShell: String = {

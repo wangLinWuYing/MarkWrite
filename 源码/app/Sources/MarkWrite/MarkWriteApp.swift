@@ -299,6 +299,7 @@ struct MarkWriteCommands: Commands {
             Divider()
             Button("导出 Word…") { activeModel?.exportWord() }
             Button("导出 EPUB（整书）…") { activeModel?.exportEpub() }
+            Button("导出长图文卡片（PNG）…") { activeModel?.exportShareCardPNG() }
             Divider()
             Button("复制为 HTML") { activeModel?.copyHTMLToClipboard() }
                 .keyboardShortcut("c", modifiers: [.command, .option])

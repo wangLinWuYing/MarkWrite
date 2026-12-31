@@ -46,7 +46,7 @@ def check(expected, book=root):
         opf = ET.fromstring(z.read('OEBPS/content.opf'))
         mapping = {i.get('id'):i.get('href') for i in opf.findall('.//{*}item')}
         assert all('OEBPS/'+name in z.namelist() for name in mapping.values())
-        assert [mapping[i.get('idref')] for i in opf.findall('.//{*}itemref') if i.get('idref')!='nav'] == [a.get('href') for a in links]
+        assert [mapping[i.get('idref')] for i in opf.findall('.//{*}itemref') if i.get('idref') not in ('nav', 'cover')] == [a.get('href') for a in links]
         for a in links:
             assert a.text in z.read('OEBPS/'+a.get('href')).decode()
     return warn

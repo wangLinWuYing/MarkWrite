@@ -1762,6 +1762,25 @@ final class DocumentModel: ObservableObject, Identifiable {
         }
     }
 
+    /// 导出 1080px 素瓷长图文卡片（PNG），适合直接发小红书、朋友圈与即刻
+    func exportShareCardPNG() {
+        let title = (displayName as NSString).deletingPathExtension
+        guard let data = HTMLTemplate.renderShareCardPNG(title: title, markdown: text) else {
+            presentError("生成长图文卡片失败", "请确认当前文档包含可渲染内容。")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "\(title)-长图文.png"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url, options: .atomic)
+            cursorInfo = "已导出长图文卡片：\(url.lastPathComponent)"
+        } catch {
+            presentError("保存长图文失败", error.localizedDescription)
+        }
+    }
+
     func revealInFinder() {
         guard let url = fileURL else {
             presentError("先保存文档", "保存后才能在访达中定位。")

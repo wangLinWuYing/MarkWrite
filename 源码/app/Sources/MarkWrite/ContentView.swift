@@ -110,6 +110,17 @@ private struct WritingFormatBar: View {
             .padding(.trailing, 4)
 
             Button {
+                model.exportShareCardPNG()
+            } label: {
+                Label("长图文", systemImage: "photo.on.rectangle.angled")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            .foregroundColor(.primary.opacity(0.82))
+            .help("导出 1080px 素瓷长图文 PNG，适合小红书与朋友圈分享")
+            .padding(.trailing, 4)
+
+            Button {
                 model.togglePreview()
             } label: {
                 Image(systemName: model.showPreview ? "rectangle.righthalf.inset.filled" : "rectangle.split.2x1")

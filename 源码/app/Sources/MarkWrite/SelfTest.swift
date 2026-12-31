@@ -1531,6 +1531,15 @@ func runSelfTestAndExit() -> Never {
     let epubWithCover = EpubExporter.buildEpub(book: coverBook, bookTitle: "潮汐邮局")
     let epubText = String(decoding: epubWithCover, as: UTF8.self)
     report(epubText.contains("OEBPS/cover.png") && epubText.contains("properties=\"cover-image\""), "EPUB 自动内嵌封面图片与 OPF 声明")
+
+    print("")
+    print("== 素瓷长图文卡片导出 ==")
+    if let cardPNG = HTMLTemplate.renderShareCardPNG(title: "退回的信", markdown: "# 退回的信\n\n海风吹过**邮局石阶**，信封上的朱砂印依然清晰。\n\n> 愿每一封慢信都有回音。") {
+        let isPNG = [UInt8](cardPNG.prefix(4)) == [0x89, 0x50, 0x4E, 0x47]
+        report(isPNG && cardPNG.count > 4096, "生成 1080px 素瓷长图文有效 PNG")
+    } else {
+        report(false, "生成 1080px 素瓷长图文有效 PNG", "返回 nil")
+    }
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)
