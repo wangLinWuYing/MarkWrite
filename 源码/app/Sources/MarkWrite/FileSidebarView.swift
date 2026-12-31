@@ -158,6 +158,9 @@ struct FileSidebarView: View {
                     Button("打开工作区…") { model.openWorkspaceFolder() }
                         .controlSize(.small)
                 }
+                Button("体验新手示例文稿") { model.loadStarterSampleDocument() }
+                    .controlSize(.small)
+                    .buttonStyle(.link)
                 Spacer()
             }
             .frame(maxWidth: .infinity)

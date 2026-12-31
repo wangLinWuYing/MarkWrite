@@ -21,6 +21,9 @@ struct SettingsView: View {
     @State private var suiteAutoFocus: Bool = Prefs.suiteAutoFocus
     @State private var suiteSnapshot: Bool = Prefs.suiteSnapshotEnabled
     @State private var suiteSyncAppearance: Bool = Prefs.suiteSyncAppearance
+    @State private var cloudHint: String = ""
+    @State private var updateHint: String = ""
+    @State private var checkingUpdate: Bool = false
 
     /// 把字号偏好同步给所有已经开着的窗口 —— 设置窗口里的「默认字号」说的是
     /// 「以后新建的窗口」，可用户拖完滑杆、回到当前窗口却纹丝不动，
@@ -151,6 +154,39 @@ struct SettingsView: View {
                         Prefs.suiteSnapshotEnabled = $0
                     }
                 ))
+                HStack(spacing: 8) {
+                    Text("零服务器云盘同步")
+                    Spacer()
+                    Button("打开 iCloud 素序书稿目录") {
+                        openICloudBooksFolder()
+                    }
+                    .controlSize(.small)
+                }
+                if !cloudHint.isEmpty {
+                    Text(cloudHint)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("把书稿放入「iCloud 云盘 / SuSuite / Books」，多台 Mac 自动同步，无需注册账号。")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Text("当前版本 v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "4.7.0")")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    if !updateHint.isEmpty {
+                        Text(updateHint)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    Button(checkingUpdate ? "检查中…" : "检查新版本") {
+                        checkLatestRelease()
+                    }
+                    .controlSize(.small)
+                    .disabled(checkingUpdate)
+                }
                 DisclosureGroup("自动化与 URL Scheme") {
                     Text("markwrite://open?path=…  ·  markwrite://append?text=…&image=…")
                         .font(.system(size: 11, design: .monospaced))
@@ -180,6 +216,54 @@ struct SettingsView: View {
             suiteSnapshot = Prefs.suiteSnapshotEnabled
             suiteSyncAppearance = Prefs.suiteSyncAppearance
         }
+    }
+
+    private func openICloudBooksFolder() {
+        let icloudRoot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: icloudRoot.path) else {
+            cloudHint = "本机尚未开启 iCloud 云盘。你也可以直接把书稿目录放到坚果云或任意同步文件夹中。"
+            return
+        }
+        let booksDir = icloudRoot.appendingPathComponent("SuSuite/Books", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
+            cloudHint = "已就绪：iCloud 云盘 / SuSuite / Books"
+            WindowManager.shared.activeModel?.setWorkspace(booksDir)
+            NSWorkspace.shared.activateFileViewerSelecting([booksDir])
+        } catch {
+            cloudHint = "无法创建目录：\(error.localizedDescription)"
+        }
+    }
+
+    private func checkLatestRelease() {
+        guard !checkingUpdate,
+              let url = URL(string: "https://api.github.com/repos/wangLinWuYing/MarkWrite/releases/latest") else { return }
+        checkingUpdate = true
+        updateHint = ""
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { data, _, error in
+            DispatchQueue.main.async {
+                checkingUpdate = false
+                guard error == nil, let data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tag = obj["tag_name"] as? String else {
+                    updateHint = "暂时无法连接 GitHub"
+                    return
+                }
+                let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                if latest.compare(current, options: .numeric) == .orderedDescending {
+                    updateHint = "发现新版 \(tag)"
+                    if let html = obj["html_url"] as? String, let page = URL(string: html) {
+                        NSWorkspace.shared.open(page)
+                    }
+                } else {
+                    updateHint = "已是最新版"
+                }
+            }
+        }.resume()
     }
 }
 

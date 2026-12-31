@@ -2328,4 +2328,27 @@ final class DocumentModel: ObservableObject, Identifiable {
 
     > 写作，是把思考固化下来的过程。
     """
+
+    /// 60 秒新手示例文稿：帮助大众用户打开即用轻排版、资料卡、公众号排版与小红书切图。
+    func loadStarterSampleDocument() {
+        let sample = """
+        # 用墨写开始你的第一章
+
+        欢迎使用 **墨写 MarkWrite**。你不需要背任何排版语法，用上方轻排版工具栏点几下就能写出干净的中文长文。
+
+        ## 你可以立刻试试这四件事
+
+        1. **一键复制公众号 / 知乎排版**：点工具栏右侧的「复制公众号排版」，直接去公众号后台粘贴即可。
+        2. **小红书 3:4 自动分页组图**：点「小红书切图」，系统按段落自然分页，绝不拦腰截断文字。
+        3. **章节时光机**：大幅修改前点一下「时光机 → 留存当前快照」，随时一键回到上一稿，无需学习 Git。
+        4. **人物 / 设定资料卡**：把左侧栏切到「资料」，随手记下主角小传、世界观设定或灵感碎片，不污染书稿文件夹。
+
+        > 所有文稿都是你电脑里的普通本地文件，放进「iCloud 云盘 / SuSuite / Books」即可在多台 Mac 间自然同步。
+        """
+        guard confirmDiscard() else { return }
+        commitDiscard()
+        setContent(sample, url: nil)
+        cursorInfo = "已加载新手示例文稿"
+        WindowManager.shared.focusActiveEditor(preferring: self)
+    }
 }
