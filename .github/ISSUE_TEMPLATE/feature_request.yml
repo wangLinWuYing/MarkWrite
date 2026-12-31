@@ -1,0 +1,19 @@
+name: 许愿一个日常功能
+description: 有什么顺手的小功能想加上？欢迎直接提建议
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scene
+    attributes:
+      label: 你在什么日常场景下会用到？
+      placeholder: 例如：每天写完公众号文章想直接导出小红书配图……
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 希望它怎么工作？
+      placeholder: 越简单直接越好
+    validations:
+      required: true

@@ -1,0 +1,26 @@
+name: 反馈问题或卡顿
+description: 遇到报错、显示错位或使用卡顿，请在这里告诉我们
+title: "[问题] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 遇到了什么问题？
+      description: 用平时说话的方式描述一下即可，不用写技术术语。
+      placeholder: 例如：点击导出长图文后没有弹出保存窗口……
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 系统与应用版本
+      placeholder: 例如：macOS 15.3 / Apple Silicon / v2.4.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么复现（可选）
+      placeholder: 1. 打开……
+2. 点击……
