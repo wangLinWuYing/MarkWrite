@@ -300,6 +300,11 @@ struct MarkWriteCommands: Commands {
             Button("导出 Word…") { activeModel?.exportWord() }
             Button("导出 EPUB（整书）…") { activeModel?.exportEpub() }
             Button("导出长图文卡片（PNG）…") { activeModel?.exportShareCardPNG() }
+            Button("导出小红书 3:4 组图（PNG）…") { activeModel?.exportXiaohongshuCarousel() }
+            Menu("章节时光机（本地快照）") {
+                Button("留存当前快照") { activeModel?.saveChapterSnapshot() }
+                Button("从历史快照恢复…") { activeModel?.promptRestoreChapterSnapshot() }
+            }
             Divider()
             Button("复制为 HTML") { activeModel?.copyHTMLToClipboard() }
                 .keyboardShortcut("c", modifiers: [.command, .option])

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - 自动保存草稿与崩溃恢复
@@ -153,5 +154,112 @@ final class Autosave {
 
     func remove(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
+    }
+}
+
+// MARK: - 章节时光机（零 Git 门槛的本地版本快照，按文档保留最近 20 份）
+
+struct ChapterSnapshotEntry: Codable, Equatable {
+    let id: String
+    let fileName: String
+    let title: String
+    let label: String
+    let wordCount: Int
+    let createdAt: TimeInterval
+
+    var shortTime: String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm:ss"
+        return fmt.string(from: Date(timeIntervalSince1970: createdAt))
+    }
+}
+
+final class ChapterSnapshotStore {
+    static let shared = ChapterSnapshotStore()
+    let baseDirectory: URL
+    let maxPerDocument: Int
+
+    init(baseDirectory: URL? = nil, maxPerDocument: Int = 20) {
+        if let baseDirectory {
+            self.baseDirectory = baseDirectory
+        } else {
+            let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            self.baseDirectory = appSup.appendingPathComponent("墨写/Snapshots", isDirectory: true)
+        }
+        self.maxPerDocument = max(1, maxPerDocument)
+    }
+
+    private func bucketDir(for key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+        return baseDirectory.appendingPathComponent(hex, isDirectory: true)
+    }
+
+    func save(text: String, key: String, title: String, label: String = "手动快照") throws -> ChapterSnapshotEntry {
+        let dir = bucketDir(for: key)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let now = Date().timeIntervalSince1970
+        let id = "\(Int(now * 1000))-\(UUID().uuidString.prefix(6))"
+        let contentName = "\(id).md"
+        let metaName = "\(id).json"
+        let entry = ChapterSnapshotEntry(
+            id: id,
+            fileName: contentName,
+            title: title,
+            label: label,
+            wordCount: MarkdownRenderer.wordCount(text),
+            createdAt: now
+        )
+        try Data(text.utf8).write(to: dir.appendingPathComponent(contentName), options: .atomic)
+        let meta = try JSONEncoder().encode(entry)
+        try meta.write(to: dir.appendingPathComponent(metaName), options: .atomic)
+        prune(in: dir)
+        return entry
+    }
+
+    func list(key: String) -> [ChapterSnapshotEntry] {
+        let dir = bucketDir(for: key)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        var entries: [ChapterSnapshotEntry] = []
+        for f in files where f.pathExtension == "json" {
+            if let data = try? Data(contentsOf: f),
+               let entry = try? decoder.decode(ChapterSnapshotEntry.self, from: data) {
+                entries.append(entry)
+            }
+        }
+        return entries.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func loadContent(_ entry: ChapterSnapshotEntry) -> String? {
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: nil)) ?? []
+        for dir in dirs {
+            let file = dir.appendingPathComponent(entry.fileName)
+            if FileManager.default.fileExists(atPath: file.path),
+               let data = try? Data(contentsOf: file) {
+                return String(data: data, encoding: .utf8)
+            }
+        }
+        return nil
+    }
+
+    private func prune(in dir: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        let decoder = JSONDecoder()
+        let metas: [(URL, ChapterSnapshotEntry)] = files
+            .filter { $0.pathExtension == "json" }
+            .compactMap { url in
+                guard let data = try? Data(contentsOf: url),
+                      let entry = try? decoder.decode(ChapterSnapshotEntry.self, from: data) else { return nil }
+                return (url, entry)
+            }
+            .sorted { $0.1.createdAt > $1.1.createdAt }
+        guard metas.count > maxPerDocument else { return }
+        for (metaURL, entry) in metas.dropFirst(maxPerDocument) {
+            try? FileManager.default.removeItem(at: metaURL)
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(entry.fileName))
+        }
     }
 }

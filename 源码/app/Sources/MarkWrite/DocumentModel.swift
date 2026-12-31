@@ -1781,6 +1781,79 @@ final class DocumentModel: ObservableObject, Identifiable {
         }
     }
 
+    /// 导出小红书 3:4（1080×1440）自动分页组图 PNG 到指定文件夹
+    func exportXiaohongshuCarousel() {
+        let title = (displayName as NSString).deletingPathExtension
+        let pages = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: title, markdown: text)
+        guard !pages.isEmpty else {
+            presentError("生成组图失败", "请确认当前文档包含可渲染内容。")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "导出 \(pages.count) 张 3:4 组图到此文件夹"
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        var written: [URL] = []
+        do {
+            for (idx, png) in pages.enumerated() {
+                let filename = String(format: "%@-%02d.png", title, idx + 1)
+                let dest = folder.appendingPathComponent(filename)
+                try png.write(to: dest, options: .atomic)
+                written.append(dest)
+            }
+            cursorInfo = "已导出 \(written.count) 张 3:4 组图至 \(folder.lastPathComponent)"
+            if let first = written.first {
+                NSWorkspace.shared.activateFileViewerSelecting([first])
+            }
+        } catch {
+            presentError("保存组图失败", error.localizedDescription)
+        }
+    }
+
+    /// 章节时光机：为当前文档留存一份本地快照（不依赖 Git）
+    func saveChapterSnapshot(label: String = "手动快照") {
+        let key = fileURL?.path ?? "untitled-\(displayName)"
+        do {
+            let entry = try ChapterSnapshotStore.shared.save(text: text, key: key, title: displayName, label: label)
+            cursorInfo = "已留存快照（\(entry.shortTime)）"
+        } catch {
+            presentError("保存快照失败", error.localizedDescription)
+        }
+    }
+
+    /// 章节时光机：列出当前文档的本地历史快照并一键恢复（恢复前自动先留一份安全快照）
+    func promptRestoreChapterSnapshot() {
+        let key = fileURL?.path ?? "untitled-\(displayName)"
+        let list = ChapterSnapshotStore.shared.list(key: key)
+        guard !list.isEmpty else {
+            presentError("暂无历史快照", "在重大修改前点「文件 → 章节时光机 → 留存当前快照」，即可随时回到之前的版本。")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "恢复「\(displayName)」的历史快照"
+        alert.informativeText = "选择一份快照恢复到编辑区。恢复前会自动把当前正文另存为一份安全快照，方便反悔。"
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26), pullsDown: false)
+        for item in list {
+            popup.addItem(withTitle: "\(item.shortTime) · \(item.label)（\(item.wordCount) 字）")
+        }
+        alert.accessoryView = popup
+        alert.addButton(withTitle: "恢复选中快照")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let idx = popup.indexOfSelectedItem
+        guard idx >= 0 && idx < list.count,
+              let content = ChapterSnapshotStore.shared.loadContent(list[idx]) else {
+            presentError("读取快照失败", "该快照文件可能已被移除。")
+            return
+        }
+        _ = try? ChapterSnapshotStore.shared.save(text: text, key: key, title: displayName, label: "恢复前自动备份")
+        text = content
+        isDirty = true
+        cursorInfo = "已恢复至快照（\(list[idx].shortTime)）"
+    }
+
     func revealInFinder() {
         guard let url = fileURL else {
             presentError("先保存文档", "保存后才能在访达中定位。")

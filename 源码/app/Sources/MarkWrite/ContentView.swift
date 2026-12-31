@@ -120,6 +120,20 @@ private struct WritingFormatBar: View {
             .help("导出 1080px 素瓷长图文 PNG，适合小红书与朋友圈分享")
             .padding(.trailing, 4)
 
+            Menu {
+                Button("留存当前快照") { model.saveChapterSnapshot() }
+                Button("从历史快照恢复…") { model.promptRestoreChapterSnapshot() }
+                Divider()
+                Button("导出小红书 3:4 组图…") { model.exportXiaohongshuCarousel() }
+            } label: {
+                Label("时光机", systemImage: "clock.arrow.circlepath")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("无需 Git：一键留存章节快照、随时回退，或导出小红书 3:4 分页组图")
+            .padding(.trailing, 4)
+
             Button {
                 model.togglePreview()
             } label: {

@@ -1540,6 +1540,28 @@ func runSelfTestAndExit() -> Never {
     } else {
         report(false, "生成 1080px 素瓷长图文有效 PNG", "返回 nil")
     }
+
+    print("")
+    print("== 小红书 3:4 自动分页组图 & 章节时光机 ==")
+    let longArticle = "# 南溪夏末\n\n" + (1...18).map { "第 \($0) 段：老槐树下的晚风把草稿纸吹得哗哗作响，窗边的橘子汽水冒着细密的气泡，把整个夏天的光都折射出来。" }.joined(separator: "\n\n")
+    let carousel = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: "南溪夏末", markdown: longArticle)
+    report(carousel.count >= 2 && carousel.allSatisfy { [UInt8]($0.prefix(4)) == [0x89, 0x50, 0x4E, 0x47] }, "长文自动分页生成多张 1080×1440 小红书组图 PNG（实际 \(carousel.count) 张）")
+
+    let snapDir = FileManager.default.temporaryDirectory.appendingPathComponent("mw-snap-test-\(UUID().uuidString)")
+    let snapStore = ChapterSnapshotStore(baseDirectory: snapDir, maxPerDocument: 2)
+    defer { try? FileManager.default.removeItem(at: snapDir) }
+    do {
+        _ = try snapStore.save(text: "第一稿正文", key: "/tmp/book/01.md", title: "01.md", label: "初稿")
+        usleep(15_000)
+        _ = try snapStore.save(text: "第二稿正文", key: "/tmp/book/01.md", title: "01.md", label: "二稿")
+        usleep(15_000)
+        let latest = try snapStore.save(text: "第三稿定稿", key: "/tmp/book/01.md", title: "01.md", label: "定稿")
+        let listed = snapStore.list(key: "/tmp/book/01.md")
+        report(listed.count == 2 && listed.first?.id == latest.id, "章节时光机按上限淘汰旧快照并倒序排列")
+        report(snapStore.loadContent(latest) == "第三稿定稿", "章节时光机读取快照正文无损一致")
+    } catch {
+        report(false, "章节时光机保存与恢复", "\(error)")
+    }
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

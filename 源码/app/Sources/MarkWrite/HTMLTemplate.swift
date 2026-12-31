@@ -252,6 +252,184 @@ enum HTMLTemplate {
         return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 小红书标准 3:4（1080×1440）自动分页组图 PNG 导出：按段落真实高度分页，绝不拦腰截断文字。
+    static func renderXiaohongshuCarouselPNGs(title: String, markdown: String) -> [Data] {
+        let width: CGFloat = 1080
+        let height: CGFloat = 1440
+        let padX: CGFloat = 96
+        let contentWidth = width - padX * 2
+
+        let cleaned = plainReadingText(from: markdown, stripTitle: title)
+        let rawParas = cleaned
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let paragraphs = rawParas.isEmpty ? ["（当前文稿暂无正文内容）"] : rawParas
+
+        let titleFont = NSFont(name: "Songti SC", size: 52) ?? NSFont.systemFont(ofSize: 46, weight: .semibold)
+        let bodyFont = NSFont.systemFont(ofSize: 31, weight: .regular)
+        let metaFont = NSFont.systemFont(ofSize: 22, weight: .medium)
+
+        let titlePara = NSMutableParagraphStyle()
+        titlePara.lineSpacing = 12
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: titleFont,
+            .foregroundColor: NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1),
+            .paragraphStyle: titlePara
+        ]
+
+        let bodyPara = NSMutableParagraphStyle()
+        bodyPara.lineSpacing = 16
+        bodyPara.paragraphSpacing = 22
+        let bodyAttrs: [NSAttributedString.Key: Any] = [
+            .font: bodyFont,
+            .foregroundColor: NSColor(calibratedRed: 0.180, green: 0.188, blue: 0.204, alpha: 1),
+            .paragraphStyle: bodyPara
+        ]
+
+        let titleH = ceil(NSString(string: title).boundingRect(
+            with: NSSize(width: contentWidth, height: 320),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: titleAttrs
+        ).height)
+
+        let firstPageBudget = height - (112 + titleH + 64) - 165
+        let nextPageBudget = height - 180 - 165
+
+        // 按实际测量高度切分页
+        var pages: [[String]] = []
+        var current: [String] = []
+        var usedH: CGFloat = 0
+        var budget = firstPageBudget
+
+        for para in paragraphs {
+            let paraH = ceil(NSString(string: para).boundingRect(
+                with: NSSize(width: contentWidth, height: 4000),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: bodyAttrs
+            ).height) + 22
+            if !current.isEmpty && usedH + paraH > budget {
+                pages.append(current)
+                current = [para]
+                usedH = paraH
+                budget = nextPageBudget
+            } else {
+                current.append(para)
+                usedH += paraH
+            }
+        }
+        if !current.isEmpty { pages.append(current) }
+
+        let totalPages = pages.count
+        let wordCount = MarkdownRenderer.wordCount(markdown)
+        let porcelain = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+        let cardBg = NSColor.white.withAlphaComponent(0.80)
+        let vermilion = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
+        let hairline = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.10)
+        let muted = NSColor(calibratedRed: 0.43, green: 0.44, blue: 0.47, alpha: 1)
+
+        var results: [Data] = []
+        for (idx, pageParas) in pages.enumerated() {
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(width),
+                pixelsHigh: Int(height),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) else { continue }
+            rep.size = NSSize(width: width, height: height)
+
+            NSGraphicsContext.saveGraphicsState()
+            guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+                NSGraphicsContext.restoreGraphicsState()
+                continue
+            }
+            NSGraphicsContext.current = ctx
+
+            porcelain.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+            let cardRect = NSRect(x: 44, y: 44, width: width - 88, height: height - 88)
+            let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 24, yRadius: 24)
+            cardBg.setFill()
+            cardPath.fill()
+            hairline.setStroke()
+            cardPath.lineWidth = 1.5
+            cardPath.stroke()
+
+            let bodyText = pageParas.joined(separator: "\n")
+            if idx == 0 {
+                vermilion.setFill()
+                NSRect(x: padX, y: height - 88, width: 56, height: 5).fill()
+                let titleY = height - 112 - titleH
+                NSString(string: title).draw(in: NSRect(x: padX, y: titleY, width: contentWidth, height: titleH), withAttributes: titleAttrs)
+                let dividerY = titleY - 26
+                hairline.setFill()
+                NSRect(x: padX, y: dividerY, width: contentWidth, height: 1.5).fill()
+                let bodyBoxH = dividerY - 34 - 140
+                NSString(string: bodyText).draw(in: NSRect(x: padX, y: 140, width: contentWidth, height: max(100, bodyBoxH)), withAttributes: bodyAttrs)
+            } else {
+                NSString(string: title).draw(
+                    in: NSRect(x: padX, y: height - 114, width: contentWidth, height: 32),
+                    withAttributes: [.font: metaFont, .foregroundColor: muted]
+                )
+                hairline.setFill()
+                NSRect(x: padX, y: height - 134, width: contentWidth, height: 1.5).fill()
+                NSString(string: bodyText).draw(in: NSRect(x: padX, y: 140, width: contentWidth, height: height - 170 - 140), withAttributes: bodyAttrs)
+            }
+
+            // 底部落款与页码
+            let footerY: CGFloat = 76
+            if idx == totalPages - 1 {
+                let sealRect = NSRect(x: padX, y: footerY, width: 42, height: 42)
+                let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: 8, yRadius: 8)
+                vermilion.setFill()
+                sealPath.fill()
+                let sealPara = NSMutableParagraphStyle()
+                sealPara.alignment = .center
+                NSString(string: "墨").draw(
+                    in: NSRect(x: padX, y: footerY + 7, width: 42, height: 28),
+                    withAttributes: [
+                        .font: NSFont(name: "Songti SC", size: 22) ?? NSFont.systemFont(ofSize: 20, weight: .bold),
+                        .foregroundColor: NSColor.white,
+                        .paragraphStyle: sealPara
+                    ]
+                )
+                NSString(string: "墨写 MarkWrite · 共 \(wordCount) 字").draw(
+                    in: NSRect(x: padX + 54, y: footerY + 8, width: 520, height: 26),
+                    withAttributes: [.font: metaFont, .foregroundColor: muted]
+                )
+            } else {
+                NSString(string: "墨写 MarkWrite").draw(
+                    in: NSRect(x: padX, y: footerY + 8, width: 320, height: 26),
+                    withAttributes: [.font: metaFont, .foregroundColor: muted]
+                )
+            }
+
+            let pagePara = NSMutableParagraphStyle()
+            pagePara.alignment = .right
+            NSString(string: "\(idx + 1) / \(totalPages)").draw(
+                in: NSRect(x: width - padX - 180, y: footerY + 8, width: 180, height: 26),
+                withAttributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .medium),
+                    .foregroundColor: muted,
+                    .paragraphStyle: pagePara
+                ]
+            )
+
+            NSGraphicsContext.restoreGraphicsState()
+            if let png = rep.representation(using: .png, properties: [:]) {
+                results.append(png)
+            }
+        }
+        return results
+    }
+
     private static let cachedPreviewShell: String = {
         var style = css
         if let katexCSS = MwAssets.shared.katexCSS {
