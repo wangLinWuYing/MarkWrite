@@ -801,14 +801,15 @@ enum HTMLTemplate {
         return rep.representation(using: .png, properties: [:])
     }
 
-    /// 完稿里程碑「精装藏书票 Ex Libris」PNG（1080×1440，记录书名、总字数、章节数与自选金句）
+    /// 完稿里程碑「精装藏书票 Ex Libris」PNG（1080×1440，记录书名、总字数、章节数、自选金句与可选素时专注刻痕）
     static func renderExLibrisMilestonePNG(
         bookTitle: String,
         totalWords: Int,
         chapterCount: Int,
         quote: String = "",
         author: String = "",
-        theme: EpubExporter.EpubCoverTheme = .porcelain
+        theme: EpubExporter.EpubCoverTheme = .porcelain,
+        focusEngraving: String = ""
     ) -> Data? {
         let width: CGFloat = 1080
         let height: CGFloat = 1440
@@ -914,6 +915,13 @@ enum HTMLTemplate {
             in: NSRect(x: padX, y: 642, width: contentWidth, height: 36),
             withAttributes: [.font: NSFont.systemFont(ofSize: 24, weight: .medium), .foregroundColor: muted, .paragraphStyle: centerPara]
         )
+        let cleanEngraving = focusEngraving.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEngraving.isEmpty {
+            NSString(string: cleanEngraving).draw(
+                in: NSRect(x: padX, y: 602, width: contentWidth, height: 32),
+                withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 21, weight: .medium), .foregroundColor: accent.withAlphaComponent(0.85), .paragraphStyle: centerPara]
+            )
+        }
 
         // 中线 + 可选书摘
         border.setFill()

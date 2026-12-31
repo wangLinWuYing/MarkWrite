@@ -1622,10 +1622,10 @@ func runSelfTestAndExit() -> Never {
     } else {
         report(false, "书页金句签：生成有效 3:4 PNG", "返回 nil")
     }
-    if let exLibris = HTMLTemplate.renderExLibrisMilestonePNG(bookTitle: "潮汐邮局", totalWords: 102400, chapterCount: 28, quote: "写完最后一页时，窗外刚好天亮。", author: "林海", theme: .persimmon) {
-        report([UInt8](exLibris.prefix(4)) == [0x89, 0x50, 0x4E, 0x47] && exLibris.count > 4096, "完稿藏书票 Ex Libris：生成有效 3:4 PNG")
+    if let exLibris = HTMLTemplate.renderExLibrisMilestonePNG(bookTitle: "潮汐邮局", totalWords: 102400, chapterCount: 28, quote: "写完最后一页时，窗外刚好天亮。", author: "林海", theme: .persimmon, focusEngraving: "素时账本印记 · 近 7 天专注 12.5 小时（18 段心流）") {
+        report([UInt8](exLibris.prefix(4)) == [0x89, 0x50, 0x4E, 0x47] && exLibris.count > 4096, "完稿藏书票 Ex Libris（含素时账本专注刻痕）：生成有效 3:4 PNG")
     } else {
-        report(false, "完稿藏书票 Ex Libris：生成有效 3:4 PNG", "返回 nil")
+        report(false, "完稿藏书票 Ex Libris（含素时账本专注刻痕）：生成有效 3:4 PNG", "返回 nil")
     }
 
     let cardURL = URL(string: "markwrite://card?kind=%E7%81%B5%E6%84%9F&title=%E9%9B%A8%E5%A4%9C%E7%94%B5%E8%BD%A6&body=%E7%AA%97%E7%8E%BB%E7%92%83%E6%98%A0%E5%87%BA%E8%A1%97%E7%81%AF")!

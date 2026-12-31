@@ -1878,13 +1878,15 @@ final class DocumentModel: ObservableObject, Identifiable {
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first(where: { $0.count >= 10 && $0.count <= 90 }) ?? ""
+        let focusEngraving = Self.loadActivityFocusEngraving()
         guard let png = HTMLTemplate.renderExLibrisMilestonePNG(
             bookTitle: title,
             totalWords: max(cachedWordCount, MarkdownRenderer.wordCount(text)),
             chapterCount: chapters,
             quote: quote,
             author: Prefs.authorSignature,
-            theme: theme
+            theme: theme,
+            focusEngraving: focusEngraving
         ) else {
             presentError("生成藏书票失败", "请稍后再试。")
             return
@@ -1900,6 +1902,31 @@ final class DocumentModel: ObservableObject, Identifiable {
         } catch {
             presentError("保存藏书票失败", error.localizedDescription)
         }
+    }
+
+    /// 只读读取素时账本（ActivityLogger）脱敏专注快照，为完稿藏书票添上一行真实专注刻痕（不联网、绝不读备注）。
+    static func loadActivityFocusEngraving(from url: URL? = nil) -> String {
+        struct ActivitySnap: Decodable {
+            let focusBlockCount: Int?
+            let focusSeconds: Int?
+        }
+        let target: URL
+        if let url {
+            target = url
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            target = base.appendingPathComponent("ActivityLogger/widget-snapshot.json")
+        }
+        guard let data = try? Data(contentsOf: target),
+              let snap = try? JSONDecoder().decode(ActivitySnap.self, from: data),
+              let secs = snap.focusSeconds, secs >= 600 else {
+            return ""
+        }
+        let hours = Double(secs) / 3600.0
+        let hoursStr = hours >= 1 ? String(format: "%.1f 小时", hours) : "\(secs / 60) 分钟"
+        let blocks = snap.focusBlockCount ?? 0
+        return blocks > 0 ? "素时账本印记 · 近 7 天专注 \(hoursStr)（\(blocks) 段心流）" : "素时账本印记 · 近 7 天专注 \(hoursStr)"
     }
 
     /// 离线「听稿校对」：使用 macOS 原生语音朗读正文，听出拗口长句与重复用词，零网络不上传
