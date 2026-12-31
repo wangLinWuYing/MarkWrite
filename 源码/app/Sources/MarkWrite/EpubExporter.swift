@@ -31,8 +31,27 @@ enum EpubExporter {
         let warnings: [String]
     }
 
+    enum EpubCoverTheme: String, CaseIterable, Identifiable {
+        case porcelain
+        case ink
+        case lake
+        case persimmon
+
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .porcelain: return "素瓷"
+            case .ink: return "墨砚"
+            case .lake: return "山湖"
+            case .persimmon: return "暖柿"
+            }
+        }
+    }
+
     static func export(root: URL, output: URL, bookTitle: String? = nil,
-                       selection: [Source]? = nil) -> Result<ExportReport, Error> {
+                       selection: [Source]? = nil,
+                       coverTheme: EpubCoverTheme = .porcelain,
+                       author: String = "") -> Result<ExportReport, Error> {
         do {
             let selected: [Source]
             var warnings: [String] = []
@@ -50,7 +69,7 @@ enum EpubExporter {
             }
             try validate(selected)
             let book = try buildBook(sources: selected)
-            let data = buildEpub(book: book, bookTitle: bookTitle ?? root.lastPathComponent)
+            let data = buildEpub(book: book, bookTitle: bookTitle ?? root.lastPathComponent, coverTheme: coverTheme, author: author)
             guard !data.isEmpty else { throw ExportError("超出 ZIP 格式的容量或条目上限，请分卷导出。") }
             try validate(selected)
             try data.write(to: output, options: .atomic)
@@ -337,7 +356,9 @@ enum EpubExporter {
 
     // MARK: EPUB 组装
 
-    static func buildEpub(book: Book, bookTitle: String) -> Data {
+    static func buildEpub(book: Book, bookTitle: String,
+                          coverTheme: EpubCoverTheme = .porcelain,
+                          author: String = "") -> Data {
         let chapters = book.chapters
         let assets = book.assets.sorted(by: { $0.href < $1.href })
         let uuid = UUID().uuidString
@@ -388,8 +409,8 @@ enum EpubExporter {
         """
         entries.append(MiniZip.Entry(name: "OEBPS/nav.xhtml", data: Data(nav.utf8)))
 
-        // 自动生成极简东方美学 EPUB 封面（素瓷纸感 + 书脊线 + 朱砂印章）
-        let coverData = generateCoverPNG(bookTitle: bookTitle, chapterCount: chapters.count)
+        // 自动生成极简东方美学 EPUB 封面（四色矿物釉 + 书脊线 + 印章 + 可选作者署名）
+        let coverData = generateCoverPNG(bookTitle: bookTitle, chapterCount: chapters.count, theme: coverTheme, author: author)
         if let coverData {
             entries.append(MiniZip.Entry(name: "OEBPS/cover.png", data: coverData))
             let coverXHTML = """
@@ -433,7 +454,7 @@ enum EpubExporter {
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             <dc:identifier id="bookid">urn:uuid:\(uuid)</dc:identifier>
             <dc:title>\(escapeXML(bookTitle))</dc:title>
-            <dc:creator>MarkWrite</dc:creator>
+            <dc:creator>\(escapeXML(author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "MarkWrite" : author.trimmingCharacters(in: .whitespacesAndNewlines)))</dc:creator>
             <dc:language>zh-CN</dc:language>
             <dc:date>\(date)</dc:date>
             <meta property="dcterms:modified">\(date)</meta>
@@ -465,8 +486,10 @@ enum EpubExporter {
         return MiniZip.archive(entries)
     }
 
-    /// 纯原生绘制 1200×1600 极简东方美学电子书封面（素瓷宣纸底色 + 装帧线 + 朱砂印章）
-    static func generateCoverPNG(bookTitle: String, chapterCount: Int) -> Data? {
+    /// 纯原生绘制 1200×1600 极简东方美学电子书封面（素瓷 / 墨砚 / 山湖 / 暖柿四色矿物釉 + 装帧线 + 印章）
+    static func generateCoverPNG(bookTitle: String, chapterCount: Int,
+                                 theme: EpubCoverTheme = .porcelain,
+                                 author: String = "") -> Data? {
         let width = 1200
         let height = 1600
         guard let rep = NSBitmapImageRep(
@@ -488,13 +511,39 @@ enum EpubExporter {
         guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
         NSGraphicsContext.current = ctx
 
-        let porcelain = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
-        let ink = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1)
-        let inkSecondary = NSColor(calibratedRed: 0.420, green: 0.431, blue: 0.455, alpha: 1)
-        let vermilion = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
-        let rule = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.12)
+        let bg: NSColor
+        let ink: NSColor
+        let inkSecondary: NSColor
+        let accent: NSColor
+        let rule: NSColor
+        switch theme {
+        case .porcelain:
+            bg = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+            ink = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1)
+            inkSecondary = NSColor(calibratedRed: 0.420, green: 0.431, blue: 0.455, alpha: 1)
+            accent = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
+            rule = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.12)
+        case .ink:
+            bg = NSColor(calibratedRed: 0.094, green: 0.102, blue: 0.118, alpha: 1)
+            ink = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 1)
+            inkSecondary = NSColor(calibratedRed: 0.671, green: 0.686, blue: 0.714, alpha: 1)
+            accent = NSColor(calibratedRed: 0.855, green: 0.369, blue: 0.298, alpha: 1)
+            rule = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 0.16)
+        case .lake:
+            bg = NSColor(calibratedRed: 0.933, green: 0.957, blue: 0.961, alpha: 1)
+            ink = NSColor(calibratedRed: 0.110, green: 0.176, blue: 0.220, alpha: 1)
+            inkSecondary = NSColor(calibratedRed: 0.329, green: 0.424, blue: 0.478, alpha: 1)
+            accent = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 1)
+            rule = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 0.16)
+        case .persimmon:
+            bg = NSColor(calibratedRed: 0.980, green: 0.949, blue: 0.925, alpha: 1)
+            ink = NSColor(calibratedRed: 0.200, green: 0.122, blue: 0.094, alpha: 1)
+            inkSecondary = NSColor(calibratedRed: 0.486, green: 0.341, blue: 0.286, alpha: 1)
+            accent = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 1)
+            rule = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 0.20)
+        }
 
-        porcelain.setFill()
+        bg.setFill()
         NSRect(x: 0, y: 0, width: width, height: height).fill()
 
         // 左侧传统线装书脊细线
@@ -508,8 +557,8 @@ enum EpubExporter {
         frame.lineWidth = 1.5
         frame.stroke()
 
-        // 顶部朱砂细标记线
-        vermilion.setFill()
+        // 顶部细标记线
+        accent.setFill()
         NSRect(x: 248, y: 1340, width: 72, height: 6).fill()
 
         // 书名排版
@@ -526,6 +575,18 @@ enum EpubExporter {
             withAttributes: titleAttrs
         )
 
+        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanAuthor.isEmpty {
+            let authorAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont(name: "Songti SC", size: 36) ?? NSFont.systemFont(ofSize: 34, weight: .medium),
+                .foregroundColor: ink.withAlphaComponent(0.88)
+            ]
+            NSString(string: "\(cleanAuthor) 著").draw(
+                in: NSRect(x: 248, y: 382, width: 680, height: 56),
+                withAttributes: authorAttrs
+            )
+        }
+
         // 章节数说明
         let metaText = chapterCount > 0 ? "全书共 \(chapterCount) 章" : "电子书定稿"
         let metaAttrs: [NSAttributedString.Key: Any] = [
@@ -537,10 +598,10 @@ enum EpubExporter {
             withAttributes: metaAttrs
         )
 
-        // 左下角朱砂小印章（墨写）
+        // 左下角矿物釉小印章（墨写）
         let sealRect = NSRect(x: 248, y: 190, width: 78, height: 78)
         let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: 10, yRadius: 10)
-        vermilion.setFill()
+        accent.setFill()
         sealPath.fill()
         let sealPara = NSMutableParagraphStyle()
         sealPara.alignment = .center

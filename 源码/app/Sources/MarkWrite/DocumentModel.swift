@@ -1935,10 +1935,19 @@ final class DocumentModel: ObservableObject, Identifiable {
             presentError("工作区或文稿已更改", "请确认已保存最新内容，再重新导出。")
             return
         }
+        let coverTheme = list.coverTheme
+        let author = list.author
         exportingBook = true
         cursorInfo = "正在导出 EPUB…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = EpubExporter.export(root: root, output: url, bookTitle: title, selection: chapters)
+            let result = EpubExporter.export(
+                root: root,
+                output: url,
+                bookTitle: title,
+                selection: chapters,
+                coverTheme: coverTheme,
+                author: author
+            )
             DispatchQueue.main.async { [weak self] in
                 self?.exportingBook = false
                 if self?.cursorInfo == "正在导出 EPUB…" { self?.cursorInfo = "" }

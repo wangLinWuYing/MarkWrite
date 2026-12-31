@@ -11,6 +11,7 @@ struct FileSidebarView: View {
             Picker("", selection: $model.sidebarMode) {
                 Label("文件", systemImage: "doc.on.doc").tag(0)
                 Label("大纲", systemImage: "list.bullet.indent").tag(1)
+                Label("资料", systemImage: "note.text").tag(2)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -18,6 +19,8 @@ struct FileSidebarView: View {
 
             if model.sidebarMode == 1 {
                 outlineList
+            } else if model.sidebarMode == 2 {
+                CreatorCardsSidebarView(model: model)
             } else {
                 filesContent
             }
@@ -445,5 +448,186 @@ private struct WorkspaceNodeRow: View {
                 Button("刷新列表") { model.refreshSidebar() }
             }
         }
+    }
+}
+
+// MARK: - 创作者资料卡侧栏（人物卡 / 设定卡 / 灵感便利贴）
+
+private struct CreatorCardsSidebarView: View {
+    @ObservedObject var model: DocumentModel
+    @State private var cards: [CreatorCard] = []
+    @State private var selectedKind: String = "全部"
+    @State private var draftKind: String = "人物"
+    @State private var draftTitle: String = ""
+    @State private var draftBody: String = ""
+    @State private var showingComposer = false
+
+    private var workspaceKey: String {
+        model.effectiveWorkspaceURL?.path ?? model.fileURL?.deletingLastPathComponent().path ?? "__default__"
+    }
+
+    private var filteredCards: [CreatorCard] {
+        guard selectedKind != "全部" else { return cards }
+        return cards.filter { $0.kind == selectedKind }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                ForEach(["全部", "人物", "设定", "灵感"], id: \.self) { kind in
+                    Button(kind) { selectedKind = kind }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: selectedKind == kind ? .semibold : .regular))
+                        .foregroundColor(selectedKind == kind ? .white : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(
+                                selectedKind == kind
+                                    ? Color(red: 0.784, green: 0.235, blue: 0.180)
+                                    : Color.secondary.opacity(0.12)
+                            )
+                        )
+                }
+                Spacer(minLength: 0)
+                Button {
+                    showingComposer.toggle()
+                } label: {
+                    Image(systemName: showingComposer ? "minus.circle" : "plus.circle")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.borderless)
+                .help("新建资料卡")
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 7)
+
+            if showingComposer {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("", selection: $draftKind) {
+                        Text("人物").tag("人物")
+                        Text("设定").tag("设定")
+                        Text("灵感").tag("灵感")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    TextField("标题（如：林夏 / 世界观时间线）", text: $draftTitle)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                    TextEditor(text: $draftBody)
+                        .font(.system(size: 11.5))
+                        .frame(height: 64)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+                    HStack {
+                        Spacer()
+                        Button("取消") { showingComposer = false }
+                            .controlSize(.small)
+                        Button("保存卡片") { addCard() }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(8)
+                .background(Color.secondary.opacity(0.06))
+                Divider()
+            }
+
+            if filteredCards.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "note.text")
+                        .font(.system(size: 20))
+                        .foregroundColor(.secondary)
+                    Text("还没有资料卡")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.secondary)
+                    Text("随手记人物小传、世界观设定与灵感碎片，只保存在本机，不污染书稿目录。")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                    Button("新建第一张卡片") { showingComposer = true }
+                        .controlSize(.small)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(filteredCards) { card in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(card.kind)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(Color(red: 0.784, green: 0.235, blue: 0.180))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color(red: 0.784, green: 0.235, blue: 0.180).opacity(0.11), in: Capsule())
+                                    Text(card.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Button {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString("\(card.title)\n\(card.body)", forType: .string)
+                                    } label: {
+                                        Image(systemName: "doc.on.doc")
+                                            .font(.system(size: 10.5))
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("复制卡片内容")
+                                    Button {
+                                        deleteCard(card)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("删除卡片")
+                                }
+                                if !card.body.isEmpty {
+                                    Text(card.body)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(4)
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+                        }
+                    }
+                    .padding(8)
+                }
+            }
+        }
+        .onAppear { reload() }
+        .onChange(of: workspaceKey) { _ in reload() }
+    }
+
+    private func reload() {
+        cards = CreatorCardStore.shared.load(workspaceKey: workspaceKey)
+    }
+
+    private func addCard() {
+        let title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        let card = CreatorCard(
+            kind: draftKind,
+            title: title,
+            body: draftBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        cards.insert(card, at: 0)
+        try? CreatorCardStore.shared.save(cards, workspaceKey: workspaceKey)
+        draftTitle = ""
+        draftBody = ""
+        showingComposer = false
+    }
+
+    private func deleteCard(_ card: CreatorCard) {
+        cards.removeAll { $0.id == card.id }
+        try? CreatorCardStore.shared.save(cards, workspaceKey: workspaceKey)
     }
 }

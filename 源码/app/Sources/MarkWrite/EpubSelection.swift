@@ -90,6 +90,8 @@ final class EpubSelection: ObservableObject {
     let available: Set<String>
     let suggested: Set<String>
     @Published var chosen: Set<String>
+    @Published var coverTheme: EpubExporter.EpubCoverTheme = .porcelain
+    @Published var author: String = ""
     init(_ sources: [EpubExporter.Source]) {
         self.sources = sources
         available = Set(sources.filter { $0.issue == nil }.map(\.id))
@@ -103,7 +105,7 @@ final class EpubSelection: ObservableObject {
         alert.messageText = "确认《\(title)》的导出清单"
         alert.informativeText = "按路径自然排序。常见设定和笔记默认不选，可以手动勾选。灰色项目无法收录。"
         let view = NSHostingView(rootView: EpubChecklist(list: self))
-        view.frame = NSRect(x: 0, y: 0, width: 520, height: 342)
+        view.frame = NSRect(x: 0, y: 0, width: 520, height: 388)
         alert.accessoryView = view
         let next = alert.addButton(withTitle: "选择保存位置…")
         alert.addButton(withTitle: "取消")
@@ -147,6 +149,21 @@ private struct EpubChecklist: View {
                 }.padding(8)
             }
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            HStack(spacing: 10) {
+                Text("封面色调")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Picker("", selection: $list.coverTheme) {
+                    ForEach(EpubExporter.EpubCoverTheme.allCases) { theme in
+                        Text(theme.title).tag(theme)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 210)
+                TextField("作者署名（可选）", text: $list.author)
+                    .textFieldStyle(.roundedBorder)
+            }
             HStack {
                 Text("已选 \(list.chosen.count) / \(list.available.count) 章").monospacedDigit()
                 Spacer()
@@ -154,6 +171,6 @@ private struct EpubChecklist: View {
                 Button("全选") { list.chosen = list.available }
                 Button("清空") { list.chosen = [] }
             }
-        }.frame(width: 520, height: 342)
+        }.frame(width: 520, height: 388)
     }
 }

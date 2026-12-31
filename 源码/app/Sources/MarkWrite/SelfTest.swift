@@ -1562,6 +1562,32 @@ func runSelfTestAndExit() -> Never {
     } catch {
         report(false, "章节时光机保存与恢复", "\(error)")
     }
+
+    print("")
+    print("== EPUB 四色矿物釉封面 & 创作者资料卡 ==")
+    for theme in EpubExporter.EpubCoverTheme.allCases {
+        if let png = EpubExporter.generateCoverPNG(bookTitle: "潮汐邮局", chapterCount: 16, theme: theme, author: "林海") {
+            let ok = [UInt8](png.prefix(4)) == [0x89, 0x50, 0x4E, 0x47] && png.count > 4096
+            report(ok, "EPUB「\(theme.title)」封面生成有效 1200×1600 PNG")
+        } else {
+            report(false, "EPUB「\(theme.title)」封面生成有效 1200×1600 PNG", "返回 nil")
+        }
+    }
+    let authorEpub = EpubExporter.buildEpub(book: coverBook, bookTitle: "潮汐邮局", coverTheme: .lake, author: "林海")
+    let authorEpubText = String(decoding: authorEpub, as: UTF8.self)
+    report(authorEpubText.contains("<dc:creator>林海</dc:creator>"), "EPUB OPF 写入自定义作者署名")
+
+    let cardDir = FileManager.default.temporaryDirectory.appendingPathComponent("mw-card-test-\(UUID().uuidString)")
+    let cardStore = CreatorCardStore(baseDirectory: cardDir)
+    defer { try? FileManager.default.removeItem(at: cardDir) }
+    do {
+        let card = CreatorCard(kind: "人物", title: "林夏", body: "旧书店掌柜，随身带一支铜笔。")
+        try cardStore.save([card], workspaceKey: "/tmp/book-demo")
+        let loaded = cardStore.load(workspaceKey: "/tmp/book-demo")
+        report(loaded.count == 1 && loaded.first?.title == "林夏", "创作者资料卡按工作区保存与读取无损")
+    } catch {
+        report(false, "创作者资料卡按工作区保存与读取无损", "\(error)")
+    }
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

@@ -104,6 +104,7 @@ final class SuiteCoordinator {
         static let focusStarted = Notification.Name("com.wanglinwuying.suite.focus.started")
         static let focusEnded = Notification.Name("com.wanglinwuying.suite.focus.ended")
         static let writingMilestone = Notification.Name("com.wanglinwuying.suite.writing.milestone")
+        static let presetApplied = Notification.Name("com.wanglinwuying.suite.preset.applied")
     }
 
     private var observers: [NSObjectProtocol] = []
@@ -130,7 +131,27 @@ final class SuiteCoordinator {
             self.focusTargetModel = nil
             target.setFocusMode(false, persist: false)
         }
-        observers = [startObs, endObs]
+        let presetObs = dnc.addObserver(forName: EventName.presetApplied, object: nil, queue: .main) { note in
+            guard let mode = note.userInfo?["mode"] as? String else { return }
+            Self.applyScenePreset(mode)
+        }
+        observers = [startObs, endObs, presetObs]
+    }
+
+    static func applyScenePreset(_ mode: String) {
+        switch mode.lowercased() {
+        case "writer":
+            Prefs.suiteAutoFocus = true
+            Prefs.suiteSnapshotEnabled = true
+        case "office":
+            Prefs.suiteAutoFocus = false
+            Prefs.suiteSnapshotEnabled = true
+        case "quiet":
+            Prefs.suiteAutoFocus = false
+            Prefs.suiteSnapshotEnabled = false
+        default:
+            break
+        }
     }
 
     private var lastHandledURL: (url: String, at: Date)?

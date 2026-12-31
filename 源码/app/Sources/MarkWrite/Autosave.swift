@@ -263,3 +263,48 @@ final class ChapterSnapshotStore {
         }
     }
 }
+
+// MARK: - 创作者资料卡（人物卡 / 设定卡 / 灵感便利贴，按工作区本地持久化，不污染书稿目录）
+
+struct CreatorCard: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var kind: String   // "人物" | "设定" | "灵感"
+    var title: String
+    var body: String
+    var updatedAt: TimeInterval = Date().timeIntervalSince1970
+}
+
+final class CreatorCardStore {
+    static let shared = CreatorCardStore()
+    private let baseDirectory: URL
+
+    init(baseDirectory: URL? = nil) {
+        if let baseDirectory {
+            self.baseDirectory = baseDirectory
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            self.baseDirectory = appSupport.appendingPathComponent("墨写/CreatorCards", isDirectory: true)
+        }
+    }
+
+    private func fileURL(for workspaceKey: String) -> URL {
+        let digest = SHA256.hash(data: Data(workspaceKey.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+        return baseDirectory.appendingPathComponent("\(digest).json")
+    }
+
+    func load(workspaceKey: String) -> [CreatorCard] {
+        let url = fileURL(for: workspaceKey)
+        guard let data = try? Data(contentsOf: url),
+              let cards = try? JSONDecoder().decode([CreatorCard].self, from: data) else {
+            return []
+        }
+        return cards.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func save(_ cards: [CreatorCard], workspaceKey: String) throws {
+        try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(cards)
+        try data.write(to: fileURL(for: workspaceKey), options: .atomic)
+    }
+}
