@@ -2,8 +2,9 @@
 
 All notable changes to MarkWrite are documented in this file.
 
-## [4.8.1] - 2027-01-01 (Upcoming / main)
+## [4.8.1] - 2027-01-01
 ### Added
+- **Workbench Writing-Folder Offer (`project.activated`)**: Quietly scans incoming Personal Workbench project roots (depth ≤ 2, max 200 items) and offers a 1-click「切到此目录」banner in the sidebar only when Markdown/text manuscripts exist—never interrupting active edits.
 - **Gentle Daily Word Goal Ring (`DailyWordGoalStatus`)**: Subtle status-bar progress ring that turns Pine Jade upon reaching your daily writing target, with 1-click Ex Libris milestone export.
 - **Verified Focus Engraving on Ex Libris Cards**: Reads desensitized 7-day focus duration from `ActivityLogger/widget-snapshot.json` (read-only) to engrave real writing effort onto commemorative Ex Libris PNGs.
 - **Menu Commands & Shortcuts**: Exposed Wave 9 proofreading & speech tools (`⌘⇧H` Manuscript Health Check, `⌥⌘L` Offline Speech Proofread) in `MarkWriteCommands` and registered `"card"` in `.handlesExternalEvents`.
