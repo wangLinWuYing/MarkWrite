@@ -98,46 +98,66 @@ private struct WritingFormatBar: View {
 
             Spacer()
 
-            Button {
-                model.copyWeChatHTMLToClipboard()
+            Menu {
+                ForEach(HTMLTemplate.WeChatStyleOptions.Glaze.allCases) { glaze in
+                    Button("复制「\(glaze.title)」公众号排版") {
+                        model.copyWeChatHTMLToClipboard(options: .init(glaze: glaze))
+                    }
+                }
+                Divider()
+                Button("复制「素瓷朱砂 · 首行缩进两字」") {
+                    model.copyWeChatHTMLToClipboard(options: .init(glaze: .vermilion, indentFirstLine: true))
+                }
+                Button("复制「松烟青 · 首行缩进两字」") {
+                    model.copyWeChatHTMLToClipboard(options: .init(glaze: .pine, indentFirstLine: true))
+                }
             } label: {
-                Label("复制公众号排版", systemImage: "doc.on.doc")
+                Label("公众号排版", systemImage: "doc.on.doc")
                     .font(.system(size: 11.5, weight: .medium))
             }
-            .buttonStyle(.borderless)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
             .foregroundColor(Color(red: 0.784, green: 0.235, blue: 0.180))
-            .help("复制带完整内联样式的中文排版，可直接粘贴至微信公众号或知乎")
+            .help("复制带四色矿物釉、外链转文末注与图片图注的公众号富文本，直接粘贴即可")
             .padding(.trailing, 4)
 
-            Button {
-                model.exportShareCardPNG()
+            Menu {
+                Button("导出 1080px 素瓷长图文…") { model.exportShareCardPNG() }
+                Button("制作 3:4 书页金句签…") { model.exportQuoteBookmarkPNG() }
+                Button("导出完稿藏书票 Ex Libris…") { model.exportExLibrisMilestonePNG() }
+                Divider()
+                Menu("导出小红书 3:4 组图（含封面页）…") {
+                    ForEach(EpubExporter.EpubCoverTheme.allCases) { theme in
+                        Button("\(theme.title)釉色组图…") { model.exportXiaohongshuCarousel(theme: theme, includeCoverSlide: true) }
+                    }
+                }
+                Menu("导出小红书 3:4 组图（纯正文页）…") {
+                    ForEach(EpubExporter.EpubCoverTheme.allCases) { theme in
+                        Button("\(theme.title)釉色组图…") { model.exportXiaohongshuCarousel(theme: theme, includeCoverSlide: false) }
+                    }
+                }
             } label: {
-                Label("长图文", systemImage: "photo.on.rectangle.angled")
+                Label("出图", systemImage: "photo.on.rectangle.angled")
                     .font(.system(size: 11.5, weight: .medium))
             }
-            .buttonStyle(.borderless)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
             .foregroundColor(.primary.opacity(0.82))
-            .help("导出 1080px 素瓷长图文 PNG，适合小红书与朋友圈分享")
+            .help("导出素瓷长图文、书页金句签、完稿藏书票与小红书 3:4 分页组图")
             .padding(.trailing, 4)
 
             Menu {
                 Button("留存当前快照") { model.saveChapterSnapshot() }
                 Button("从历史快照恢复…") { model.promptRestoreChapterSnapshot() }
                 Divider()
-                Button("中文成稿体检（混排/标点/人名校对）") { model.runManuscriptHealthCheck() }
-                Divider()
-                Menu("导出小红书 3:4 组图…") {
-                    ForEach(EpubExporter.EpubCoverTheme.allCases) { theme in
-                        Button("\(theme.title)釉色组图…") { model.exportXiaohongshuCarousel(theme: theme) }
-                    }
-                }
+                Button("中文成稿体检 & 一键修复") { model.runManuscriptHealthCheck() }
             } label: {
                 Label("时光机", systemImage: "clock.arrow.circlepath")
                     .font(.system(size: 11.5, weight: .medium))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("无需 Git：留存章节快照、中文成稿体检，或导出四色小红书 3:4 分页组图")
+            .help("无需 Git：留存章节快照，或进行中文成稿体检与一键修复")
             .padding(.trailing, 4)
 
             Button {
@@ -225,6 +245,13 @@ struct StatusBarView: View {
                 CursorReadoutLabel(cursorState: model.cursorState)
             }
             Spacer()
+            Button { model.toggleProofreadSpeech() } label: {
+                Label(model.isSpeakingProofread ? "停止听稿" : "听稿", systemImage: model.isSpeakingProofread ? "stop.circle.fill" : "speaker.wave.2")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            .foregroundColor(model.isSpeakingProofread ? Color(red: 0.784, green: 0.235, blue: 0.180) : .secondary)
+            .help("使用系统离线中文语音朗读正文，听出拗口长句与漏字，全程不联网")
             Text("\(model.cachedWordCount) 字 · \(model.cachedCharCount) 字符 · 约 \(readingMinutes) 分钟")
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)

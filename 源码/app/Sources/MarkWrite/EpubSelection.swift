@@ -91,7 +91,7 @@ final class EpubSelection: ObservableObject {
     let suggested: Set<String>
     @Published var chosen: Set<String>
     @Published var coverTheme: EpubExporter.EpubCoverTheme = .porcelain
-    @Published var author: String = ""
+    @Published var author: String = Prefs.authorSignature
     init(_ sources: [EpubExporter.Source]) {
         self.sources = sources
         available = Set(sources.filter { $0.issue == nil }.map(\.id))

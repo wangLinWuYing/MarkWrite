@@ -1601,8 +1601,40 @@ func runSelfTestAndExit() -> Never {
     report(cats.contains("引号统一"), "成稿体检识别弯引号与直角引号混用")
     report(cats.contains("标点检查"), "成稿体检识别连续异常标点")
     report(cats.contains("人物名校对"), "成稿体检对照人物卡识别疑似笔误「林下 → 林夏」")
-    let inkCarousel = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: "夜航", markdown: "# 夜航\n\n灯塔照亮防波堤。", theme: .ink)
-    report(!inkCarousel.isEmpty && [UInt8](inkCarousel[0].prefix(4)) == [0x89, 0x50, 0x4E, 0x47], "小红书 3:4 墨砚釉色组图生成有效 PNG")
+    let inkCarousel = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: "夜航", markdown: "# 夜航\n\n灯塔照亮防波堤。", theme: .ink, includeCoverSlide: true, author: "林海")
+    report(inkCarousel.count >= 2 && inkCarousel.allSatisfy { [UInt8]($0.prefix(4)) == [0x89, 0x50, 0x4E, 0x47] }, "小红书 3:4 墨砚釉色含独立封面页生成有效 PNG（实际 \(inkCarousel.count) 张）")
+
+    print("")
+    print("== Wave 9：成稿一键自动修复 / 公众号四色釉+外链注 / 金句签 / 藏书票 / URL 卡片 ==")
+    let rawFixSample = "在Mac上写2026年稿子，，他说「你好」，保留 `Mac2026` 与 https://example.com/a2026\n```\n在Mac2026代码块不动\n```\n"
+    let fixedResult = ManuscriptHealthChecker.autoFix(text: rawFixSample)
+    report(fixedResult.contains("在 Mac 上写 2026 年稿子，他说“你好”"), "成稿一键修复：自动补齐中英文/数字空格、收敛重复标点与统一引号", "实际：\(fixedResult)")
+    report(fixedResult.contains("`Mac2026`") && fixedResult.contains("https://example.com/a2026") && fixedResult.contains("在Mac2026代码块不动"), "成稿一键修复：绝不误伤行内代码、URL 与代码块")
+
+    let richWechatBody = MarkdownRenderer.render("## 引言\n\n详见 [素序官网](https://example.com/susuite)。\n\n![素瓷桌面](desk.png)")
+    let pineWechat = HTMLTemplate.wechatInlineHTML(from: richWechatBody, options: .init(glaze: .pine, indentFirstLine: true))
+    report(pineWechat.contains("#1E8C76") && pineWechat.contains("text-indent:2em;"), "公众号排版：支持松烟青矿物釉与段首两字缩进")
+    report(pineWechat.contains("[1]") && pineWechat.contains("参考链接") && pineWechat.contains("https://example.com/susuite"), "公众号排版：外链自动转上标并在文末汇总参考链接")
+    report(pineWechat.contains("<figcaption") && pineWechat.contains("素瓷桌面"), "公众号排版：图片 alt 自动渲染居中图注")
+
+    if let bookmark = HTMLTemplate.renderQuoteBookmarkPNG(quote: "慢一点写，字句才会在纸上留住回声。", sourceTitle: "潮汐邮局", author: "林海", theme: .lake) {
+        report([UInt8](bookmark.prefix(4)) == [0x89, 0x50, 0x4E, 0x47] && bookmark.count > 4096, "书页金句签：生成有效 3:4 PNG")
+    } else {
+        report(false, "书页金句签：生成有效 3:4 PNG", "返回 nil")
+    }
+    if let exLibris = HTMLTemplate.renderExLibrisMilestonePNG(bookTitle: "潮汐邮局", totalWords: 102400, chapterCount: 28, quote: "写完最后一页时，窗外刚好天亮。", author: "林海", theme: .persimmon) {
+        report([UInt8](exLibris.prefix(4)) == [0x89, 0x50, 0x4E, 0x47] && exLibris.count > 4096, "完稿藏书票 Ex Libris：生成有效 3:4 PNG")
+    } else {
+        report(false, "完稿藏书票 Ex Libris：生成有效 3:4 PNG", "返回 nil")
+    }
+
+    let cardURL = URL(string: "markwrite://card?kind=%E7%81%B5%E6%84%9F&title=%E9%9B%A8%E5%A4%9C%E7%94%B5%E8%BD%A6&body=%E7%AA%97%E7%8E%BB%E7%92%83%E6%98%A0%E5%87%BA%E8%A1%97%E7%81%AF")!
+    if case .saveCard(let kind, let title, let body) = MarkWriteURLCommand.parse(cardURL) {
+        report(kind == "灵感" && title == "雨夜电车" && body.contains("街灯"), "跨应用 URL：markwrite://card 正确解析灵感资料卡")
+    } else {
+        report(false, "跨应用 URL：markwrite://card 正确解析灵感资料卡")
+    }
+
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

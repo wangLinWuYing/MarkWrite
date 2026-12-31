@@ -60,10 +60,10 @@ struct EditorView: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 16, height: 14)
         textView.showLineNumbers = model.showLineNumbers
         textView.focusMode = model.focusMode
-        let font = NSFont.monospacedSystemFont(ofSize: model.fontSize, weight: .regular)
+        let font = Self.resolvedFont(size: model.fontSize)
         textView.font = font
         textView.typingAttributes = [.font: font, .foregroundColor: NSColor.textColor]
-        textView.backgroundColor = .textBackgroundColor
+        textView.backgroundColor = Self.resolvedBackground(colorScheme: colorScheme)
         textView.textColor = .textColor
         textView.insertionPointColor = .textColor
         textView.isEditable = model.editorEditable
@@ -145,13 +145,35 @@ struct EditorView: NSViewRepresentable {
         if textView.showLineNumbers != model.showLineNumbers {
             textView.showLineNumbers = model.showLineNumbers
         }
-        let font = NSFont.monospacedSystemFont(ofSize: model.fontSize, weight: .regular)
-        if textView.font?.pointSize != model.fontSize {
+        let font = Self.resolvedFont(size: model.fontSize)
+        if textView.font?.pointSize != model.fontSize || textView.font?.fontName != font.fontName {
             textView.font = font
             textView.typingAttributes = [.font: font, .foregroundColor: NSColor.textColor]
             // 字号变了行高也变了，行号与行号列的绘制要重排
             textView.needsDisplay = true
         }
+        let targetBg = Self.resolvedBackground(colorScheme: colorScheme)
+        if textView.backgroundColor != targetBg {
+            textView.backgroundColor = targetBg
+        }
+    }
+
+    private static func resolvedFont(size: CGFloat) -> NSFont {
+        switch Prefs.editorFontStyle {
+        case .sans:
+            return NSFont(name: "PingFang SC", size: size) ?? NSFont.systemFont(ofSize: size, weight: .regular)
+        case .serif:
+            return NSFont(name: "Songti SC", size: size + 1) ?? NSFont.systemFont(ofSize: size, weight: .regular)
+        case .mono:
+            return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+    }
+
+    private static func resolvedBackground(colorScheme: ColorScheme) -> NSColor {
+        if Prefs.porcelainPaperBackground && colorScheme == .light {
+            return NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+        }
+        return .textBackgroundColor
     }
 
     // MARK: - 文本视图（拦截图片粘贴 → 自动入库；列表续行 / 缩进；行号；专注模式）

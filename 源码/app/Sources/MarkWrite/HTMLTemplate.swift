@@ -61,37 +61,123 @@ enum HTMLTemplate {
         return wrapPage(title: title, body: body, style: style, scripts: "")
     }
 
+    /// 微信公众号排版配置（4 色矿物釉 + 可选段首缩进 2em + 外链转文末注 + 图片自动图注）
+    struct WeChatStyleOptions {
+        enum Glaze: String, CaseIterable, Identifiable {
+            case vermilion  // 朱砂红
+            case pine       // 松烟青
+            case lake       // 山湖蓝
+            case persimmon  // 暖柿橙
+
+            var id: String { rawValue }
+            var title: String {
+                switch self {
+                case .vermilion: return "素瓷朱砂"
+                case .pine: return "松烟青"
+                case .lake: return "山湖蓝"
+                case .persimmon: return "暖柿橙"
+                }
+            }
+            var hex: String {
+                switch self {
+                case .vermilion: return "#C83C2E"
+                case .pine: return "#1E8C76"
+                case .lake: return "#2B5B78"
+                case .persimmon: return "#DF6B27"
+                }
+            }
+        }
+
+        var glaze: Glaze = .vermilion
+        var indentFirstLine: Bool = false
+        var convertExternalLinksToFootnotes: Bool = true
+        var renderImageAltCaptions: Bool = true
+    }
+
     /// 微信公众号 / 知乎富文本粘贴专用：所有核心排版样式全部内联到标签 style 属性，
-    /// 避免公众号后台清空 <style> 导致排版失效。采用素序朱砂红与中文长文舒适行距。
-    static func wechatInlineHTML(from body: String) -> String {
+    /// 避免公众号后台清空 <style> 导致排版失效。支持四色矿物釉、段首缩进、外链文末注与图片图注。
+    static func wechatInlineHTML(from body: String, options: WeChatStyleOptions = .init()) -> String {
+        let accent = options.glaze.hex
+        let pIndent = options.indentFirstLine ? "text-indent:2em;" : ""
+
+        var html = body
+
+        // 1. 外部链接自动转为 [1] 上标并在文末生成「参考链接」（解决公众号外链不可点痛点）
+        var refURLs: [String] = []
+        if options.convertExternalLinksToFootnotes,
+           let linkRegex = try? NSRegularExpression(pattern: #"<a\s+[^>]*href="((?:https?)://[^"]+)"[^>]*>(.*?)</a>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+            let ns = html as NSString
+            let matches = linkRegex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+            var rebuilt = ""
+            var cursor = 0
+            for m in matches {
+                if m.range.location > cursor {
+                    rebuilt += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                }
+                let urlStr = ns.substring(with: m.range(at: 1))
+                let inner = ns.substring(with: m.range(at: 2))
+                let idx: Int
+                if let existing = refURLs.firstIndex(of: urlStr) {
+                    idx = existing + 1
+                } else {
+                    refURLs.append(urlStr)
+                    idx = refURLs.count
+                }
+                rebuilt += "<span style=\"color:\(accent);border-bottom:1px dashed \(accent);\">\(inner)</span><sup style=\"color:\(accent);font-size:11px;margin-left:2px;\">[\(idx)]</sup>"
+                cursor = m.range.location + m.range.length
+            }
+            if cursor < ns.length {
+                rebuilt += ns.substring(from: cursor)
+            }
+            html = rebuilt
+        }
+
+        // 2. 图片 alt 文本自动渲染居中灰色图注
+        if options.renderImageAltCaptions,
+           let imgRegex = try? NSRegularExpression(pattern: #"<img([^>]*alt="([^"]+)"[^>]*)>"#, options: [.caseInsensitive]) {
+            let range = NSRange(html.startIndex..., in: html)
+            html = imgRegex.stringByReplacingMatches(
+                in: html,
+                range: range,
+                withTemplate: "<figure style=\"margin:16px 0;text-align:center;\"><img$1><figcaption style=\"font-size:12.5px;color:#7E8087;margin-top:6px;\">$2</figcaption></figure>"
+            )
+        }
+
         let replacements: [(pattern: String, template: String)] = [
             ("<h1([^>]*)>", "<h1$1 style=\"font-size:22px;font-weight:700;color:#1B1C1E;line-height:1.4;margin:28px 0 14px;padding-bottom:8px;border-bottom:1px solid #E8E3D9;\">"),
-            ("<h2([^>]*)>", "<h2$1 style=\"font-size:19px;font-weight:700;color:#1B1C1E;line-height:1.45;margin:26px 0 12px;padding-left:10px;border-left:3px solid #C83C2E;\">"),
+            ("<h2([^>]*)>", "<h2$1 style=\"font-size:19px;font-weight:700;color:#1B1C1E;line-height:1.45;margin:26px 0 12px;padding-left:10px;border-left:3px solid \(accent);\">"),
             ("<h3([^>]*)>", "<h3$1 style=\"font-size:17px;font-weight:600;color:#2C2E33;line-height:1.5;margin:22px 0 10px;\">"),
-            ("<p([^>]*)>", "<p$1 style=\"font-size:15.5px;color:#2C2E33;line-height:1.85;margin:0 0 16px;letter-spacing:0.02em;text-align:justify;\">"),
-            ("<blockquote([^>]*)>", "<blockquote$1 style=\"margin:18px 0;padding:12px 16px;background:#F7F5F0;border-left:3px solid #C83C2E;color:#52555B;border-radius:4px;\">"),
+            ("<p([^>]*)>", "<p$1 style=\"font-size:15.5px;color:#2C2E33;line-height:1.85;margin:0 0 16px;letter-spacing:0.02em;text-align:justify;\(pIndent)\">"),
+            ("<blockquote([^>]*)>", "<blockquote$1 style=\"margin:18px 0;padding:12px 16px;background:#F7F5F0;border-left:3px solid \(accent);color:#52555B;border-radius:4px;\">"),
             ("<ul([^>]*)>", "<ul$1 style=\"margin:0 0 16px;padding-left:22px;color:#2C2E33;line-height:1.8;\">"),
             ("<ol([^>]*)>", "<ol$1 style=\"margin:0 0 16px;padding-left:22px;color:#2C2E33;line-height:1.8;\">"),
             ("<li([^>]*)>", "<li$1 style=\"margin:6px 0;font-size:15.5px;\">"),
             ("<strong([^>]*)>", "<strong$1 style=\"font-weight:700;color:#1B1C1E;\">"),
             ("<hr([^>]*)>", "<hr$1 style=\"border:none;border-top:1px solid #E4DFD5;margin:26px 0;\">"),
             ("<pre([^>]*)>", "<pre$1 style=\"background:#F5F2EB;padding:14px 16px;border-radius:8px;overflow-x:auto;font-size:13.5px;line-height:1.65;margin:16px 0;\">"),
-            ("<code([^>]*)>", "<code$1 style=\"font-family:Menlo,Monaco,Consolas,monospace;font-size:13.5px;background:#F2EFE8;color:#A83024;padding:2px 5px;border-radius:4px;\">"),
+            ("<code([^>]*)>", "<code$1 style=\"font-family:Menlo,Monaco,Consolas,monospace;font-size:13.5px;background:#F2EFE8;color:\(accent);padding:2px 5px;border-radius:4px;\">"),
             ("<img([^>]*)>", "<img$1 style=\"max-width:100%;height:auto;border-radius:6px;margin:14px auto;display:block;\">")
         ]
 
-        var html = body
         for item in replacements {
             if let regex = try? NSRegularExpression(pattern: item.pattern, options: [.caseInsensitive]) {
                 let range = NSRange(html.startIndex..., in: html)
                 html = regex.stringByReplacingMatches(in: html, options: [], range: range, withTemplate: item.template)
             }
         }
+
+        if !refURLs.isEmpty {
+            let items = refURLs.enumerated().map {
+                "<p style=\"font-size:12.5px;color:#6E7078;line-height:1.6;margin:4px 0;word-break:break-all;\">[\($0.offset + 1)] \($0.element)</p>"
+            }.joined()
+            html += "<section style=\"margin-top:28px;padding-top:14px;border-top:1px solid #E8E3D9;\"><p style=\"font-size:13px;font-weight:600;color:#5C5E64;margin:0 0 8px;\">参考链接</p>\(items)</section>"
+        }
+
         return "<section style=\"font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;color:#2C2E33;line-height:1.85;\">\(html)</section>"
     }
 
     /// 小红书 / 朋友圈「素瓷长图文卡片」PNG 渲染器（1080px 宽，自适应正文高度，纯原生零依赖）
-    static func renderShareCardPNG(title: String, markdown: String) -> Data? {
+    static func renderShareCardPNG(title: String, markdown: String, author: String = "") -> Data? {
         let width: CGFloat = 1080
         let padX: CGFloat = 96
         let contentWidth = width - padX * 2
@@ -209,7 +295,9 @@ enum HTMLTemplate {
         )
 
         let wordCount = MarkdownRenderer.wordCount(markdown)
-        NSString(string: "墨写 MarkWrite · 共 \(wordCount) 字").draw(
+        let signature = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let brandText = signature.isEmpty ? "墨写 MarkWrite · 共 \(wordCount) 字" : "\(signature) · 共 \(wordCount) 字"
+        NSString(string: brandText).draw(
             in: NSRect(x: padX + 60, y: footerY + 10, width: 640, height: 28),
             withAttributes: [.font: metaFont, .foregroundColor: muted]
         )
@@ -217,7 +305,7 @@ enum HTMLTemplate {
         return rep.representation(using: .png, properties: [:])
     }
 
-    private static func plainReadingText(from markdown: String, stripTitle: String) -> String {
+    static func plainReadingText(from markdown: String, stripTitle: String) -> String {
         var lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         // 去掉 YAML front matter
         if lines.first?.trimmingCharacters(in: .whitespaces) == "---" {
@@ -252,11 +340,13 @@ enum HTMLTemplate {
         return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 小红书标准 3:4（1080×1440）自动分页组图 PNG 导出：支持四色矿物釉主题，按段落真实高度分页，绝不拦腰截断文字。
+    /// 小红书标准 3:4（1080×1440）自动分页组图 PNG 导出：支持四色矿物釉主题、可选独立封面首图与自定义署名。
     static func renderXiaohongshuCarouselPNGs(
         title: String,
         markdown: String,
-        theme: EpubExporter.EpubCoverTheme = .porcelain
+        theme: EpubExporter.EpubCoverTheme = .porcelain,
+        includeCoverSlide: Bool = false,
+        author: String = ""
     ) -> [Data] {
         let width: CGFloat = 1080
         let height: CGFloat = 1440
@@ -366,11 +456,104 @@ enum HTMLTemplate {
         }
         if !current.isEmpty { pages.append(current) }
 
-        let totalPages = pages.count
+        let totalPages = pages.count + (includeCoverSlide ? 1 : 0)
         let wordCount = MarkdownRenderer.wordCount(markdown)
+        let readingMins = max(1, (wordCount + 399) / 400)
+        let trimmedAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let footerBrand = trimmedAuthor.isEmpty ? "墨写 MarkWrite" : trimmedAuthor
+        let sealChar = trimmedAuthor.isEmpty ? "墨" : String(trimmedAuthor.prefix(1))
 
         var results: [Data] = []
+
+        if includeCoverSlide,
+           let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(width),
+                pixelsHigh: Int(height),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+           ) {
+            rep.size = NSSize(width: width, height: height)
+            NSGraphicsContext.saveGraphicsState()
+            if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                NSGraphicsContext.current = ctx
+                porcelain.setFill()
+                NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+                let frameRect = NSRect(x: 56, y: 56, width: width - 112, height: height - 112)
+                let framePath = NSBezierPath(roundedRect: frameRect, xRadius: 28, yRadius: 28)
+                cardBg.setFill()
+                framePath.fill()
+                hairline.setStroke()
+                framePath.lineWidth = 2
+                framePath.stroke()
+
+                // 顶部朱砂印条 + 分类眉标
+                vermilion.setFill()
+                NSRect(x: padX, y: height - 156, width: 72, height: 6).fill()
+                NSString(string: "\(footerBrand) · 精选长文").draw(
+                    in: NSRect(x: padX, y: height - 210, width: contentWidth, height: 32),
+                    withAttributes: [.font: metaFont, .foregroundColor: muted]
+                )
+
+                // 大号封面主标题
+                let coverTitleFont = NSFont(name: "Songti SC", size: 74) ?? NSFont.systemFont(ofSize: 66, weight: .bold)
+                let coverTitlePara = NSMutableParagraphStyle()
+                coverTitlePara.lineSpacing = 18
+                let coverTitleAttrs: [NSAttributedString.Key: Any] = [
+                    .font: coverTitleFont,
+                    .foregroundColor: inkColor,
+                    .paragraphStyle: coverTitlePara
+                ]
+                NSString(string: title).draw(
+                    in: NSRect(x: padX, y: height - 620, width: contentWidth, height: 340),
+                    withAttributes: coverTitleAttrs
+                )
+
+                // 首段引语摘要
+                let excerpt = String(paragraphs.first?.prefix(96) ?? "")
+                if !excerpt.isEmpty {
+                    let quoteRect = NSRect(x: padX, y: 310, width: contentWidth, height: 220)
+                    vermilion.withAlphaComponent(0.65).setFill()
+                    NSRect(x: padX, y: 330, width: 4, height: 168).fill()
+                    NSString(string: excerpt).draw(
+                        in: NSRect(x: quoteRect.minX + 26, y: quoteRect.minY, width: quoteRect.width - 26, height: quoteRect.height),
+                        withAttributes: bodyAttrs
+                    )
+                }
+
+                // 底部阅读时长 + 页数提示
+                hairline.setFill()
+                NSRect(x: padX, y: 170, width: contentWidth, height: 1.5).fill()
+                NSString(string: "全文 \(wordCount) 字 · 约读 \(readingMins) 分钟 · 向右滑动阅读").draw(
+                    in: NSRect(x: padX, y: 108, width: contentWidth - 140, height: 32),
+                    withAttributes: [.font: metaFont, .foregroundColor: muted]
+                )
+                let pagePara = NSMutableParagraphStyle()
+                pagePara.alignment = .right
+                NSString(string: "1 / \(totalPages)").draw(
+                    in: NSRect(x: width - padX - 140, y: 108, width: 140, height: 32),
+                    withAttributes: [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .medium),
+                        .foregroundColor: muted,
+                        .paragraphStyle: pagePara
+                    ]
+                )
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            if let png = rep.representation(using: .png, properties: [:]) {
+                results.append(png)
+            }
+        }
+
+        let pageOffset = includeCoverSlide ? 1 : 0
         for (idx, pageParas) in pages.enumerated() {
+            let displayIndex = idx + pageOffset
             guard let rep = NSBitmapImageRep(
                 bitmapDataPlanes: nil,
                 pixelsWide: Int(width),
@@ -404,7 +587,7 @@ enum HTMLTemplate {
             cardPath.stroke()
 
             let bodyText = pageParas.joined(separator: "\n")
-            if idx == 0 {
+            if idx == 0 && !includeCoverSlide {
                 vermilion.setFill()
                 NSRect(x: padX, y: height - 88, width: 56, height: 5).fill()
                 let titleY = height - 112 - titleH
@@ -426,14 +609,14 @@ enum HTMLTemplate {
 
             // 底部落款与页码
             let footerY: CGFloat = 76
-            if idx == totalPages - 1 {
+            if displayIndex == totalPages - 1 {
                 let sealRect = NSRect(x: padX, y: footerY, width: 42, height: 42)
                 let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: 8, yRadius: 8)
                 vermilion.setFill()
                 sealPath.fill()
                 let sealPara = NSMutableParagraphStyle()
                 sealPara.alignment = .center
-                NSString(string: "墨").draw(
+                NSString(string: sealChar).draw(
                     in: NSRect(x: padX, y: footerY + 7, width: 42, height: 28),
                     withAttributes: [
                         .font: NSFont(name: "Songti SC", size: 22) ?? NSFont.systemFont(ofSize: 20, weight: .bold),
@@ -441,12 +624,12 @@ enum HTMLTemplate {
                         .paragraphStyle: sealPara
                     ]
                 )
-                NSString(string: "墨写 MarkWrite · 共 \(wordCount) 字").draw(
+                NSString(string: "\(footerBrand) · 共 \(wordCount) 字").draw(
                     in: NSRect(x: padX + 54, y: footerY + 8, width: 520, height: 26),
                     withAttributes: [.font: metaFont, .foregroundColor: muted]
                 )
             } else {
-                NSString(string: "墨写 MarkWrite").draw(
+                NSString(string: footerBrand).draw(
                     in: NSRect(x: padX, y: footerY + 8, width: 320, height: 26),
                     withAttributes: [.font: metaFont, .foregroundColor: muted]
                 )
@@ -454,7 +637,7 @@ enum HTMLTemplate {
 
             let pagePara = NSMutableParagraphStyle()
             pagePara.alignment = .right
-            NSString(string: "\(idx + 1) / \(totalPages)").draw(
+            NSString(string: "\(displayIndex + 1) / \(totalPages)").draw(
                 in: NSRect(x: width - padX - 180, y: footerY + 8, width: 180, height: 26),
                 withAttributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .medium),
@@ -469,6 +652,316 @@ enum HTMLTemplate {
             }
         }
         return results
+    }
+
+    /// 3:4 书页金句签 PNG 渲染器（1080×1440，选中一段文字或摘录自动生成精致书签卡）
+    static func renderQuoteBookmarkPNG(
+        quote: String,
+        sourceTitle: String,
+        author: String = "",
+        theme: EpubExporter.EpubCoverTheme = .porcelain
+    ) -> Data? {
+        let width: CGFloat = 1080
+        let height: CGFloat = 1440
+        let padX: CGFloat = 112
+        let contentWidth = width - padX * 2
+        let trimmedQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuote.isEmpty else { return nil }
+
+        let bg: NSColor
+        let cardBg: NSColor
+        let ink: NSColor
+        let accent: NSColor
+        let muted: NSColor
+        let line: NSColor
+        switch theme {
+        case .porcelain:
+            bg = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+            cardBg = NSColor.white.withAlphaComponent(0.90)
+            ink = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1)
+            accent = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
+            muted = NSColor(calibratedRed: 0.43, green: 0.44, blue: 0.47, alpha: 1)
+            line = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.12)
+        case .ink:
+            bg = NSColor(calibratedRed: 0.082, green: 0.090, blue: 0.106, alpha: 1)
+            cardBg = NSColor(calibratedRed: 0.133, green: 0.145, blue: 0.165, alpha: 1)
+            ink = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 1)
+            accent = NSColor(calibratedRed: 0.855, green: 0.369, blue: 0.298, alpha: 1)
+            muted = NSColor(calibratedRed: 0.63, green: 0.65, blue: 0.69, alpha: 1)
+            line = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 0.14)
+        case .lake:
+            bg = NSColor(calibratedRed: 0.922, green: 0.949, blue: 0.957, alpha: 1)
+            cardBg = NSColor.white.withAlphaComponent(0.88)
+            ink = NSColor(calibratedRed: 0.110, green: 0.176, blue: 0.220, alpha: 1)
+            accent = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 1)
+            muted = NSColor(calibratedRed: 0.36, green: 0.45, blue: 0.51, alpha: 1)
+            line = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 0.16)
+        case .persimmon:
+            bg = NSColor(calibratedRed: 0.980, green: 0.945, blue: 0.918, alpha: 1)
+            cardBg = NSColor.white.withAlphaComponent(0.88)
+            ink = NSColor(calibratedRed: 0.200, green: 0.122, blue: 0.094, alpha: 1)
+            accent = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 1)
+            muted = NSColor(calibratedRed: 0.51, green: 0.37, blue: 0.31, alpha: 1)
+            line = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 0.18)
+        }
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(width),
+            pixelsHigh: Int(height),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: width, height: height)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = ctx
+
+        bg.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+        let cardRect = NSRect(x: 68, y: 68, width: width - 136, height: height - 136)
+        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 28, yRadius: 28)
+        cardBg.setFill()
+        cardPath.fill()
+        line.setStroke()
+        cardPath.lineWidth = 2
+        cardPath.stroke()
+
+        // 书签顶部引号装饰
+        let markFont = NSFont(name: "Songti SC", size: 120) ?? NSFont.systemFont(ofSize: 110, weight: .bold)
+        NSString(string: "“").draw(
+            in: NSRect(x: padX - 10, y: height - 290, width: 140, height: 140),
+            withAttributes: [.font: markFont, .foregroundColor: accent.withAlphaComponent(0.32)]
+        )
+
+        let quoteSize: CGFloat = trimmedQuote.count > 110 ? 34 : (trimmedQuote.count > 55 ? 40 : 48)
+        let quoteFont = NSFont(name: "Songti SC", size: quoteSize) ?? NSFont.systemFont(ofSize: quoteSize, weight: .medium)
+        let quotePara = NSMutableParagraphStyle()
+        quotePara.lineSpacing = 22
+        quotePara.paragraphSpacing = 20
+        let quoteAttrs: [NSAttributedString.Key: Any] = [
+            .font: quoteFont,
+            .foregroundColor: ink,
+            .paragraphStyle: quotePara
+        ]
+        let measuredH = min(760, ceil(NSString(string: trimmedQuote).boundingRect(
+            with: NSSize(width: contentWidth, height: 760),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: quoteAttrs
+        ).height))
+        let quoteY = max(320, (height - measuredH) / 2 + 24)
+        NSString(string: trimmedQuote).draw(
+            in: NSRect(x: padX, y: quoteY, width: contentWidth, height: measuredH + 16),
+            withAttributes: quoteAttrs
+        )
+
+        // 底部书名与署名印章
+        line.setFill()
+        NSRect(x: padX, y: 230, width: contentWidth, height: 1.5).fill()
+
+        let metaFont = NSFont.systemFont(ofSize: 24, weight: .medium)
+        let cleanTitle = sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let srcLabel = cleanTitle.isEmpty ? "摘录书签" : "——《\(cleanTitle)》"
+        NSString(string: srcLabel).draw(
+            in: NSRect(x: padX, y: 158, width: contentWidth - 80, height: 36),
+            withAttributes: [.font: NSFont(name: "Songti SC", size: 28) ?? metaFont, .foregroundColor: ink]
+        )
+
+        let trimmedAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let byline = trimmedAuthor.isEmpty ? "墨写 MarkWrite" : trimmedAuthor
+        NSString(string: byline).draw(
+            in: NSRect(x: padX, y: 112, width: contentWidth - 80, height: 32),
+            withAttributes: [.font: metaFont, .foregroundColor: muted]
+        )
+
+        let sealRect = NSRect(x: width - padX - 54, y: 120, width: 54, height: 54)
+        let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: 10, yRadius: 10)
+        accent.setFill()
+        sealPath.fill()
+        let sealPara = NSMutableParagraphStyle()
+        sealPara.alignment = .center
+        let sealGlyph = trimmedAuthor.isEmpty ? "墨" : String(trimmedAuthor.prefix(1))
+        NSString(string: sealGlyph).draw(
+            in: NSRect(x: sealRect.minX, y: sealRect.minY + 11, width: 54, height: 34),
+            withAttributes: [
+                .font: NSFont(name: "Songti SC", size: 28) ?? NSFont.systemFont(ofSize: 24, weight: .bold),
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: sealPara
+            ]
+        )
+
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    /// 完稿里程碑「精装藏书票 Ex Libris」PNG（1080×1440，记录书名、总字数、章节数与自选金句）
+    static func renderExLibrisMilestonePNG(
+        bookTitle: String,
+        totalWords: Int,
+        chapterCount: Int,
+        quote: String = "",
+        author: String = "",
+        theme: EpubExporter.EpubCoverTheme = .porcelain
+    ) -> Data? {
+        let width: CGFloat = 1080
+        let height: CGFloat = 1440
+        let padX: CGFloat = 120
+        let contentWidth = width - padX * 2
+
+        let bg: NSColor
+        let ink: NSColor
+        let accent: NSColor
+        let muted: NSColor
+        let border: NSColor
+        switch theme {
+        case .porcelain:
+            bg = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+            ink = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1)
+            accent = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
+            muted = NSColor(calibratedRed: 0.43, green: 0.44, blue: 0.47, alpha: 1)
+            border = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.22)
+        case .ink:
+            bg = NSColor(calibratedRed: 0.082, green: 0.090, blue: 0.106, alpha: 1)
+            ink = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 1)
+            accent = NSColor(calibratedRed: 0.855, green: 0.369, blue: 0.298, alpha: 1)
+            muted = NSColor(calibratedRed: 0.63, green: 0.65, blue: 0.69, alpha: 1)
+            border = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 0.24)
+        case .lake:
+            bg = NSColor(calibratedRed: 0.922, green: 0.949, blue: 0.957, alpha: 1)
+            ink = NSColor(calibratedRed: 0.110, green: 0.176, blue: 0.220, alpha: 1)
+            accent = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 1)
+            muted = NSColor(calibratedRed: 0.36, green: 0.45, blue: 0.51, alpha: 1)
+            border = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 0.25)
+        case .persimmon:
+            bg = NSColor(calibratedRed: 0.980, green: 0.945, blue: 0.918, alpha: 1)
+            ink = NSColor(calibratedRed: 0.200, green: 0.122, blue: 0.094, alpha: 1)
+            accent = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 1)
+            muted = NSColor(calibratedRed: 0.51, green: 0.37, blue: 0.31, alpha: 1)
+            border = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 0.26)
+        }
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(width),
+            pixelsHigh: Int(height),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: width, height: height)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = ctx
+
+        bg.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+        // 双线古典藏书票框
+        border.setStroke()
+        let outer = NSBezierPath(rect: NSRect(x: 64, y: 64, width: width - 128, height: height - 128))
+        outer.lineWidth = 3
+        outer.stroke()
+        let inner = NSBezierPath(rect: NSRect(x: 82, y: 82, width: width - 164, height: height - 164))
+        inner.lineWidth = 1.2
+        inner.stroke()
+
+        let centerPara = NSMutableParagraphStyle()
+        centerPara.alignment = .center
+
+        // EX LIBRIS 眉标
+        NSString(string: "EX LIBRIS · 完 稿 藏 书 票").draw(
+            in: NSRect(x: padX, y: height - 210, width: contentWidth, height: 34),
+            withAttributes: [
+                .font: NSFont.systemFont(ofSize: 22, weight: .semibold),
+                .foregroundColor: accent,
+                .paragraphStyle: centerPara
+            ]
+        )
+
+        // 书名
+        let titleFont = NSFont(name: "Songti SC", size: 68) ?? NSFont.systemFont(ofSize: 60, weight: .bold)
+        let titlePara = NSMutableParagraphStyle()
+        titlePara.alignment = .center
+        titlePara.lineSpacing = 14
+        let displayBook = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名手稿" : "《\(bookTitle)》"
+        NSString(string: displayBook).draw(
+            in: NSRect(x: padX, y: height - 490, width: contentWidth, height: 220),
+            withAttributes: [.font: titleFont, .foregroundColor: ink, .paragraphStyle: titlePara]
+        )
+
+        // 大字数碑文
+        let numFont = NSFont.monospacedDigitSystemFont(ofSize: 82, weight: .bold)
+        let formattedWords = NumberFormatter.localizedString(from: NSNumber(value: max(0, totalWords)), number: .decimal)
+        NSString(string: formattedWords).draw(
+            in: NSRect(x: padX, y: 690, width: contentWidth, height: 100),
+            withAttributes: [.font: numFont, .foregroundColor: accent, .paragraphStyle: centerPara]
+        )
+        let statCaption = chapterCount > 1 ? "总字数 · 共 \(chapterCount) 章节" : "总字数 · 本篇完稿纪念"
+        NSString(string: statCaption).draw(
+            in: NSRect(x: padX, y: 642, width: contentWidth, height: 36),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 24, weight: .medium), .foregroundColor: muted, .paragraphStyle: centerPara]
+        )
+
+        // 中线 + 可选书摘
+        border.setFill()
+        NSRect(x: width / 2 - 120, y: 580, width: 240, height: 1.5).fill()
+
+        let trimmedQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayQuote = trimmedQuote.isEmpty ? "落笔成章，字句皆有回音。" : trimmedQuote
+        let qPara = NSMutableParagraphStyle()
+        qPara.alignment = .center
+        qPara.lineSpacing = 16
+        NSString(string: displayQuote).draw(
+            in: NSRect(x: padX + 24, y: 340, width: contentWidth - 48, height: 200),
+            withAttributes: [
+                .font: NSFont(name: "Songti SC", size: 30) ?? NSFont.systemFont(ofSize: 28, weight: .regular),
+                .foregroundColor: ink.withAlphaComponent(0.86),
+                .paragraphStyle: qPara
+            ]
+        )
+
+        // 朱砂印章与日期
+        let sealRect = NSRect(x: width / 2 - 34, y: 224, width: 68, height: 68)
+        let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: 12, yRadius: 12)
+        accent.setFill()
+        sealPath.fill()
+        let trimmedAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sealChar = trimmedAuthor.isEmpty ? "墨" : String(trimmedAuthor.prefix(1))
+        NSString(string: sealChar).draw(
+            in: NSRect(x: sealRect.minX, y: sealRect.minY + 14, width: 68, height: 42),
+            withAttributes: [
+                .font: NSFont(name: "Songti SC", size: 34) ?? NSFont.systemFont(ofSize: 30, weight: .bold),
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: centerPara
+            ]
+        )
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyy 年 MM 月 dd 日"
+        let who = trimmedAuthor.isEmpty ? "墨写 MarkWrite" : trimmedAuthor
+        NSString(string: "\(who) · \(df.string(from: Date()))").draw(
+            in: NSRect(x: padX, y: 148, width: contentWidth, height: 32),
+            withAttributes: [
+                .font: NSFont.systemFont(ofSize: 22, weight: .medium),
+                .foregroundColor: muted,
+                .paragraphStyle: centerPara
+            ]
+        )
+
+        return rep.representation(using: .png, properties: [:])
     }
 
     private static let cachedPreviewShell: String = {

@@ -4,6 +4,7 @@ import SwiftUI
 import Combine
 import WebKit
 import UniformTypeIdentifiers
+import AVFoundation
 
 extension Notification.Name {
     static let mwCursorMoved = Notification.Name("mw.cursorMoved")
@@ -175,8 +176,11 @@ final class DocumentModel: ObservableObject, Identifiable {
     }
     @Published var sessionDeltaWords: Int = 0
     @Published var writingMinutes: Int = 0
+    @Published var isSpeakingProofread: Bool = false
     private var sessionBaseWords: Int?
     private var sessionStartDate: Date?
+    private var proofreadSynthesizer: AVSpeechSynthesizer?
+    private var proofreadDelegate: ProofreadSpeechDelegate?
 
     weak var previewWebView: WKWebView?
 
@@ -1744,20 +1748,21 @@ final class DocumentModel: ObservableObject, Identifiable {
     }
 
     /// 一键复制为微信公众号 / 知乎可直接粘贴的富文本排版（全内联样式，无需外部排版网站）
-    func copyWeChatHTMLToClipboard() {
+    func copyWeChatHTMLToClipboard(options: HTMLTemplate.WeChatStyleOptions = .init()) {
         let snapshot = text
         let sourceDir = fileURL?.deletingLastPathComponent()
         let rawBody = inlineLocalImages(MarkdownRenderer.render(snapshot), docDir: sourceDir)
         beginExportRender(body: rawBody) { [weak self] renderer, body in
             defer { if self == nil { renderer.tearDown() } }
-            let wechatHTML = HTMLTemplate.wechatInlineHTML(from: body)
+            let wechatHTML = HTMLTemplate.wechatInlineHTML(from: body, options: options)
             let pb = NSPasteboard.general
             pb.clearContents()
             if let data = wechatHTML.data(using: .utf8) {
                 pb.setData(data, forType: .html)
             }
             pb.setString(snapshot, forType: .string)
-            self?.cursorInfo = "已复制为公众号 / 知乎排版，直接粘贴即可"
+            let indentTag = options.indentFirstLine ? " · 首行缩进" : ""
+            self?.cursorInfo = "已复制「\(options.glaze.title)\(indentTag)」公众号排版"
             self?.endExport(renderer)
         }
     }
@@ -1765,7 +1770,7 @@ final class DocumentModel: ObservableObject, Identifiable {
     /// 导出 1080px 素瓷长图文卡片（PNG），适合直接发小红书、朋友圈与即刻
     func exportShareCardPNG() {
         let title = (displayName as NSString).deletingPathExtension
-        guard let data = HTMLTemplate.renderShareCardPNG(title: title, markdown: text) else {
+        guard let data = HTMLTemplate.renderShareCardPNG(title: title, markdown: text, author: Prefs.authorSignature) else {
             presentError("生成长图文卡片失败", "请确认当前文档包含可渲染内容。")
             return
         }
@@ -1781,10 +1786,16 @@ final class DocumentModel: ObservableObject, Identifiable {
         }
     }
 
-    /// 导出小红书 3:4（1080×1440）自动分页组图 PNG 到指定文件夹（支持四色矿物釉主题）
-    func exportXiaohongshuCarousel(theme: EpubExporter.EpubCoverTheme = .porcelain) {
+    /// 导出小红书 3:4（1080×1440）自动分页组图 PNG 到指定文件夹（支持四色矿物釉主题与可选封面页）
+    func exportXiaohongshuCarousel(theme: EpubExporter.EpubCoverTheme = .porcelain, includeCoverSlide: Bool = true) {
         let title = (displayName as NSString).deletingPathExtension
-        let pages = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: title, markdown: text, theme: theme)
+        let pages = HTMLTemplate.renderXiaohongshuCarouselPNGs(
+            title: title,
+            markdown: text,
+            theme: theme,
+            includeCoverSlide: includeCoverSlide,
+            author: Prefs.authorSignature
+        )
         guard !pages.isEmpty else {
             presentError("生成组图失败", "请确认当前文档包含可渲染内容。")
             return
@@ -1812,7 +1823,121 @@ final class DocumentModel: ObservableObject, Identifiable {
         }
     }
 
-    /// 中文成稿体检：中英文混排空格、引号统一、异常标点、段首重复、以及对照侧栏人物卡的人名校对
+    /// 导出 3:4 书页金句签 PNG（优先使用当前选中文字，否则弹窗让用户确认摘录）
+    func exportQuoteBookmarkPNG(theme: EpubExporter.EpubCoverTheme = .porcelain) {
+        let title = (displayName as NSString).deletingPathExtension
+        let cleaned = HTMLTemplate.plainReadingText(from: text, stripTitle: title)
+        let defaultQuote = cleaned
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { $0.count >= 8 }) ?? String(cleaned.prefix(120))
+
+        let alert = NSAlert()
+        alert.messageText = "制作书页金句签（3:4）"
+        alert.informativeText = "修改或粘贴你想定格的一段话，落款自动沿用偏好设置中的作者署名。"
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 110))
+        scroll.hasVerticalScroller = true
+        let tv = NSTextView(frame: scroll.bounds)
+        tv.string = defaultQuote
+        tv.font = .systemFont(ofSize: 13)
+        scroll.documentView = tv
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "导出 PNG")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let quote = tv.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let png = HTMLTemplate.renderQuoteBookmarkPNG(
+            quote: quote,
+            sourceTitle: title,
+            author: Prefs.authorSignature,
+            theme: theme
+        ) else {
+            presentError("生成金句签失败", "请输入至少一句正文内容。")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "\(title)-金句签.png"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try png.write(to: url, options: .atomic)
+            cursorInfo = "已导出书页金句签：\(url.lastPathComponent)"
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            presentError("保存金句签失败", error.localizedDescription)
+        }
+    }
+
+    /// 导出完稿里程碑「精装藏书票 Ex Libris」PNG
+    func exportExLibrisMilestonePNG(theme: EpubExporter.EpubCoverTheme = .porcelain) {
+        let title = effectiveWorkspaceURL?.lastPathComponent ?? (displayName as NSString).deletingPathExtension
+        let chapters = max(1, workspaceTree.filter { !$0.isDir }.count)
+        let cleaned = HTMLTemplate.plainReadingText(from: text, stripTitle: (displayName as NSString).deletingPathExtension)
+        let quote = cleaned
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { $0.count >= 10 && $0.count <= 90 }) ?? ""
+        guard let png = HTMLTemplate.renderExLibrisMilestonePNG(
+            bookTitle: title,
+            totalWords: max(cachedWordCount, MarkdownRenderer.wordCount(text)),
+            chapterCount: chapters,
+            quote: quote,
+            author: Prefs.authorSignature,
+            theme: theme
+        ) else {
+            presentError("生成藏书票失败", "请稍后再试。")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "\(title)-完稿藏书票.png"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try png.write(to: url, options: .atomic)
+            cursorInfo = "已导出完稿藏书票：\(url.lastPathComponent)"
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            presentError("保存藏书票失败", error.localizedDescription)
+        }
+    }
+
+    /// 离线「听稿校对」：使用 macOS 原生语音朗读正文，听出拗口长句与重复用词，零网络不上传
+    func toggleProofreadSpeech() {
+        if isSpeakingProofread {
+            proofreadSynthesizer?.stopSpeaking(at: .immediate)
+            isSpeakingProofread = false
+            cursorInfo = "已停止听稿朗读"
+            return
+        }
+        let title = (displayName as NSString).deletingPathExtension
+        let spoken = HTMLTemplate.plainReadingText(from: text, stripTitle: title)
+        guard !spoken.isEmpty else {
+            cursorInfo = "当前文稿暂无可朗读内容"
+            return
+        }
+        let synth = proofreadSynthesizer ?? AVSpeechSynthesizer()
+        let delegate = ProofreadSpeechDelegate { [weak self] in
+            DispatchQueue.main.async {
+                self?.isSpeakingProofread = false
+                if self?.cursorInfo == "正在离线听稿校对…" {
+                    self?.cursorInfo = "听稿朗读完成"
+                }
+            }
+        }
+        synth.delegate = delegate
+        proofreadSynthesizer = synth
+        proofreadDelegate = delegate
+
+        let utterance = AVSpeechUtterance(string: spoken)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.96
+        isSpeakingProofread = true
+        cursorInfo = "正在离线听稿校对…"
+        synth.speak(utterance)
+    }
+
+    /// 中文成稿体检：中英文混排空格、引号统一、异常标点、段首重复、对照人物卡校对，并支持「一键自动修复」
     func runManuscriptHealthCheck() {
         let wsKey = effectiveWorkspaceURL?.path ?? fileURL?.deletingLastPathComponent().path ?? "__default__"
         let characterNames = CreatorCardStore.shared.load(workspaceKey: wsKey)
@@ -1828,14 +1953,31 @@ final class DocumentModel: ObservableObject, Identifiable {
         let alert = NSAlert()
         alert.messageText = issues.isEmpty ? "成稿体检通过" : "成稿体检：发现 \(issues.count) 项建议"
         alert.informativeText = report
-        alert.addButton(withTitle: "好")
         if !issues.isEmpty {
+            alert.addButton(withTitle: "一键自动修复")
             alert.addButton(withTitle: "复制体检报告")
-        }
-        if alert.runModal() == .alertSecondButtonReturn {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(report, forType: .string)
-            cursorInfo = "已复制成稿体检报告"
+            alert.addButton(withTitle: "好")
+            let resp = alert.runModal()
+            if resp == .alertFirstButtonReturn {
+                let fixed = ManuscriptHealthChecker.autoFix(text: text)
+                if fixed != text {
+                    // 修复前先自动存一份时光机快照，100% 可回退
+                    let key = fileURL?.path ?? "untitled-\(displayName)"
+                    _ = try? ChapterSnapshotStore.shared.save(text: text, key: key, title: displayName, label: "成稿自动修复前")
+                    text = fixed
+                    isDirty = true
+                    cursorInfo = "已完成成稿一键排版修复（已自动留存时光机快照）"
+                } else {
+                    cursorInfo = "未发现可自动替换项，人名或段首建议请手动审阅"
+                }
+            } else if resp == .alertSecondButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(report, forType: .string)
+                cursorInfo = "已复制成稿体检报告"
+            }
+        } else {
+            alert.addButton(withTitle: "好")
+            alert.runModal()
         }
     }
 
@@ -2378,4 +2520,11 @@ final class DocumentModel: ObservableObject, Identifiable {
         cursorInfo = "已加载新手示例文稿"
         WindowManager.shared.focusActiveEditor(preferring: self)
     }
+}
+
+private final class ProofreadSpeechDelegate: NSObject, AVSpeechSynthesizerDelegate {
+    private let onFinish: () -> Void
+    init(onFinish: @escaping () -> Void) { self.onFinish = onFinish }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { onFinish() }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { onFinish() }
 }

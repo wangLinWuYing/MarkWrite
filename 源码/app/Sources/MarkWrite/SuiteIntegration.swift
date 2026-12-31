@@ -7,6 +7,7 @@ enum MarkWriteURLCommand: Equatable {
     case open(path: String, line: Int?)
     case append(text: String?, image: String?, file: String?, source: String?)
     case focus(enabled: Bool?)
+    case saveCard(kind: String, title: String, body: String)
 
     static func parse(_ url: URL) -> MarkWriteURLCommand? {
         guard url.scheme?.lowercased() == "markwrite" else { return nil }
@@ -55,6 +56,14 @@ enum MarkWriteURLCommand: Equatable {
                 enabled = nil
             }
             return .focus(enabled: enabled)
+        case "card":
+            let rawTitle = query["title"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawBody = query["body"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawTitle.isEmpty || !rawBody.isEmpty else { return nil }
+            let rawKind = query["kind"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "灵感"
+            let kind = ["人物", "设定", "灵感"].contains(rawKind) ? rawKind : "灵感"
+            let title = rawTitle.isEmpty ? String(rawBody.prefix(18)) : String(rawTitle.prefix(40))
+            return .saveCard(kind: kind, title: title, body: String(rawBody.prefix(2000)))
         default:
             return nil
         }
@@ -258,6 +267,23 @@ final class SuiteCoordinator {
                 model.focusMode = enabled
             } else {
                 model.focusMode.toggle()
+            }
+
+        case .saveCard(let kind, let title, let body):
+            let wsKey = model.effectiveWorkspaceURL?.path
+                ?? model.fileURL?.deletingLastPathComponent().path
+                ?? "__default__"
+            var existing = CreatorCardStore.shared.load(workspaceKey: wsKey)
+            let newCard = CreatorCard(kind: kind, title: title, body: body)
+            existing.insert(newCard, at: 0)
+            do {
+                try CreatorCardStore.shared.save(existing, workspaceKey: wsKey)
+                model.sidebarVisible = true
+                model.sidebarMode = 2
+                bringWindowToFront(for: model)
+                model.cursorInfo = "已收入「\(kind)」资料卡：\(title)"
+            } catch {
+                NSLog("[MarkWrite] suite saveCard failed: \(error.localizedDescription)")
             }
         }
     }

@@ -11,6 +11,9 @@ struct SettingsView: View {
     @ObservedObject private var themeCenter = ThemeCenter.shared
 
     @State private var fontSize: Double = Double(Prefs.defaultFontSize)
+    @State private var fontStyle: EditorFontStyle = Prefs.editorFontStyle
+    @State private var porcelainPaper: Bool = Prefs.porcelainPaperBackground
+    @State private var authorSignature: String = Prefs.authorSignature
     @State private var autosave: Bool = Prefs.autosaveEnabled
     @State private var syncScroll: Bool = Prefs.syncScrollDefault
     @State private var spellCheck: Bool = Prefs.spellCheckDefault
@@ -69,6 +72,34 @@ struct SettingsView: View {
                 Text("对所有窗口立即生效；单个窗口临时放大 / 缩小用 ⌘= / ⌘-，⌘0 回到这里设的字号。")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
+                Picker("写作字体", selection: Binding(
+                    get: { fontStyle },
+                    set: { next in
+                        fontStyle = next
+                        Prefs.editorFontStyle = next
+                        applyToOpenWindows { $0.objectWillChange.send() }
+                    }
+                )) {
+                    ForEach(EditorFontStyle.allCases) { style in
+                        Text(style.label).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Toggle("素瓷宣纸暖底色（浅色模式护眼稿纸）", isOn: Binding(
+                    get: { porcelainPaper },
+                    set: { on in
+                        porcelainPaper = on
+                        Prefs.porcelainPaperBackground = on
+                        applyToOpenWindows { $0.objectWillChange.send() }
+                    }
+                ))
+                TextField("作者 / 专栏署名（用于小红书组图、金句卡与藏书票）", text: Binding(
+                    get: { authorSignature },
+                    set: { val in
+                        authorSignature = val
+                        Prefs.authorSignature = val
+                    }
+                ))
                 Toggle("拼写检查", isOn: Binding(
                     get: { spellCheck },
                     set: { on in
@@ -207,6 +238,9 @@ struct SettingsView: View {
         // 用户照着它再点一下，反而把刚设好的东西改回去。
         .onAppear {
             fontSize = Double(DocumentModel.FontScale.clamp(Prefs.defaultFontSize))
+            fontStyle = Prefs.editorFontStyle
+            porcelainPaper = Prefs.porcelainPaperBackground
+            authorSignature = Prefs.authorSignature
             autosave = Prefs.autosaveEnabled
             syncScroll = Prefs.syncScrollDefault
             spellCheck = Prefs.spellCheckDefault

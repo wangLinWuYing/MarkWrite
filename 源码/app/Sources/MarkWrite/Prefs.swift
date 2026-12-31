@@ -24,6 +24,23 @@ enum ThemeMode: Int {
     }
 }
 
+// MARK: - 编辑区字体风格
+
+enum EditorFontStyle: String, CaseIterable, Identifiable {
+    case sans
+    case serif
+    case mono
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .sans: return "苹方舒适"
+        case .serif: return "宋体书卷"
+        case .mono: return "等宽源码"
+        }
+    }
+}
+
 // MARK: - 偏好存取（UserDefaults 封装）
 
 enum Prefs {
@@ -116,5 +133,23 @@ enum Prefs {
     static var suiteSyncAppearance: Bool {
         get { d.object(forKey: "mw.suiteSyncAppearance") == nil ? true : d.bool(forKey: "mw.suiteSyncAppearance") }
         set { d.set(newValue, forKey: "mw.suiteSyncAppearance") }
+    }
+
+    /// 编辑区字体风格（默认舒适无衬线，告别程序员等宽框）
+    static var editorFontStyle: EditorFontStyle {
+        get { EditorFontStyle(rawValue: d.string(forKey: "mw.editorFontStyle") ?? "") ?? .sans }
+        set { d.set(newValue.rawValue, forKey: "mw.editorFontStyle") }
+    }
+
+    /// 素瓷宣纸暖底色（浅色模式下编辑区采用 #F7F5F0 护眼宣纸底）
+    static var porcelainPaperBackground: Bool {
+        get { d.object(forKey: "mw.porcelainPaperBg") == nil ? true : d.bool(forKey: "mw.porcelainPaperBg") }
+        set { d.set(newValue, forKey: "mw.porcelainPaperBg") }
+    }
+
+    /// 创作者自定义落款（用于小红书组图、金句书签卡、藏书票与 EPUB 作者名）
+    static var authorSignature: String {
+        get { d.string(forKey: "mw.authorSignature") ?? "" }
+        set { d.set(newValue, forKey: "mw.authorSignature") }
     }
 }

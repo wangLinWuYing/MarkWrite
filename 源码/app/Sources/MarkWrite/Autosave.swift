@@ -450,4 +450,68 @@ enum ManuscriptHealthChecker {
         let body = issues.enumerated().map { "\($0.offset + 1). 【\($0.element.category)】\($0.element.message)" }.joined(separator: "\n")
         return "《\(title)》成稿体检（共 \(wordCount) 字 · \(issues.count) 项建议）\n\n\(body)"
     }
+
+    enum QuoteStyle {
+        case curly   // “”
+        case corner  // 「」
+    }
+
+    /// 纯本地一键自动规范化：跳过围栏代码块与行内代码/URL，补全中英文混排空格、统一引号风格并收敛连续重复标点。
+    static func autoFix(text: String, quoteStyle: QuoteStyle = .curly) -> String {
+        let lines = text.components(separatedBy: "\n")
+        var out: [String] = []
+        var inFence = false
+        let cjkToLat = try! NSRegularExpression(pattern: #"([\u4E00-\u9FFF])([A-Za-z0-9])"#)
+        let latToCjk = try! NSRegularExpression(pattern: #"([A-Za-z0-9])([\u4E00-\u9FFF])"#)
+        let dupComma = try! NSRegularExpression(pattern: #"，{2,}"#)
+        let dupPeriod = try! NSRegularExpression(pattern: #"。{2,}"#)
+        let dupBang = try! NSRegularExpression(pattern: #"！{3,}"#)
+        let dupQuest = try! NSRegularExpression(pattern: #"？{3,}"#)
+        let urlOrCode = try! NSRegularExpression(pattern: #"`[^`]+`|https?://[^\s\)\]>]+"#)
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inFence.toggle()
+                out.append(line)
+                continue
+            }
+            if inFence {
+                out.append(line)
+                continue
+            }
+            // 保护行内代码与 URL 不被空格规则误伤
+            var placeholders: [(String, String)] = []
+            var working = line
+            let matches = urlOrCode.matches(in: working, range: NSRange(location: 0, length: (working as NSString).length)).reversed()
+            for (i, m) in matches.enumerated() {
+                if let r = Range(m.range, in: working) {
+                    let token = "\u{E000}P\(i)\u{E001}"
+                    placeholders.append((token, String(working[r])))
+                    working.replaceSubrange(r, with: token)
+                }
+            }
+
+            let nsRange = { (s: String) in NSRange(location: 0, length: (s as NSString).length) }
+            working = cjkToLat.stringByReplacingMatches(in: working, range: nsRange(working), withTemplate: "$1 $2")
+            working = latToCjk.stringByReplacingMatches(in: working, range: nsRange(working), withTemplate: "$1 $2")
+            working = dupComma.stringByReplacingMatches(in: working, range: nsRange(working), withTemplate: "，")
+            working = dupPeriod.stringByReplacingMatches(in: working, range: nsRange(working), withTemplate: "。")
+            working = dupBang.stringByReplacingMatches(in: working, range: nsRange(working), withTemplate: "！")
+            working = dupQuest.stringByReplacingMatches(in: working, range: nsRange(working), withTemplate: "？")
+
+            switch quoteStyle {
+            case .curly:
+                working = working.replacingOccurrences(of: "「", with: "“").replacingOccurrences(of: "」", with: "”")
+            case .corner:
+                working = working.replacingOccurrences(of: "“", with: "「").replacingOccurrences(of: "”", with: "」")
+            }
+
+            for (token, original) in placeholders {
+                working = working.replacingOccurrences(of: token, with: original)
+            }
+            out.append(working)
+        }
+        return out.joined(separator: "\n")
+    }
 }

@@ -464,6 +464,7 @@ private struct CreatorCardsSidebarView: View {
     @State private var draftTitle: String = ""
     @State private var draftBody: String = ""
     @State private var showingComposer = false
+    @State private var editingCardID: UUID? = nil
 
     private var workspaceKey: String {
         model.effectiveWorkspaceURL?.path ?? model.fileURL?.deletingLastPathComponent().path ?? "__default__"
@@ -572,6 +573,28 @@ private struct CreatorCardsSidebarView: View {
                                         .lineLimit(1)
                                     Spacer()
                                     Button {
+                                        model.sidebarMode = 0
+                                        model.workspaceSearchQuery = card.title
+                                        model.scheduleWorkspaceSearch()
+                                    } label: {
+                                        Image(systemName: "magnifyingglass")
+                                            .font(.system(size: 10.5))
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("在全书工作区中查找「\(card.title)」的所有出场位置")
+                                    Button {
+                                        editingCardID = card.id
+                                        draftKind = card.kind
+                                        draftTitle = card.title
+                                        draftBody = card.body
+                                        showingComposer = true
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 10.5))
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("编辑卡片")
+                                    Button {
                                         NSPasteboard.general.clearContents()
                                         NSPasteboard.general.setString("\(card.title)\n\(card.body)", forType: .string)
                                     } label: {
@@ -617,13 +640,18 @@ private struct CreatorCardsSidebarView: View {
     private func addCard() {
         let title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        let card = CreatorCard(
-            kind: draftKind,
-            title: title,
-            body: draftBody.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-        cards.insert(card, at: 0)
+        let bodyText = draftBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let editID = editingCardID, let idx = cards.firstIndex(where: { $0.id == editID }) {
+            cards[idx].kind = draftKind
+            cards[idx].title = title
+            cards[idx].body = bodyText
+            cards[idx].updatedAt = Date().timeIntervalSince1970
+        } else {
+            let card = CreatorCard(kind: draftKind, title: title, body: bodyText)
+            cards.insert(card, at: 0)
+        }
         try? CreatorCardStore.shared.save(cards, workspaceKey: workspaceKey)
+        editingCardID = nil
         draftTitle = ""
         draftBody = ""
         showingComposer = false
