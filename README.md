@@ -9,20 +9,23 @@
 ![MIT License](https://img.shields.io/badge/License-MIT-blue)
 [![Latest Release](https://img.shields.io/github/v/release/wangLinWuYing/MarkWrite?label=Release)](https://github.com/wangLinWuYing/MarkWrite/releases/latest)
 
-**一款为中文长篇写作设计的 macOS 原生 Markdown 编辑器。**
+**一款为中文长篇写作与自媒体出版设计的 macOS 原生写作台（已真实完本 25 万字长篇实战检验）。**
 
-把一本书放在一个文件夹里，每章写成一份 Markdown。墨写可以跨章节搜索人名、并排预览排版，定稿后再把选中的章节合成一本 EPUB。稿件始终是本地文件，用访达就能整理和备份。
+把一本书、论文或专栏放在一个普通本地文件夹里，每章写成一份 Markdown。墨写提供暖白素瓷稿纸、宋体/苹方切换、人物/设定/灵感资料卡、零 Git 章节时光机、中文成稿体检与一键修复、离线中文语音听稿、四色釉公众号一键排版（外链自动转 `[1]` 文末注 + 图片居中图注）、小红书 3:4 组图 / 书页金句签 / 完稿藏书票，以及一键打包四色封面 EPUB 电子书。
 
-[安装与构建](#安装与构建) · [试写一本书](#试写一本书) · [自动构建与发布](docs/构建与发布.md) · [4.3.2 版本说明](版本说明.md)
+[安装与构建](#安装与构建) · [试写一本书](#试写一本书) · [隐私白皮书](PRIVACY.md) · [素序 1+4 官网](https://wanglinwuying.github.io/SuSuite/)
 
 ![墨写打开《潮汐邮局》工作区，左侧按卷列出章节，中间编辑 Markdown，右侧实时显示引文和潮汐表](docs/images/workspace.png)
 
-## 写作与交稿
+## 写作、校对与多端出稿（v4.8.0）
 
-- **写正文**　打开专注模式或打字机模式，随时查看字数和预计阅读时间。可用标签页或独立窗口对照不同章节。
-- **找线索**　在工作区搜索整本书，点击结果跳到对应行。切到大纲，就能按标题浏览当前章节。
-- **看排版**　编辑区和预览区同步滚动。支持表格、脚注、任务列表、代码块、KaTeX 公式和 Mermaid 图表。保存文稿后可直接粘贴图片。
-- **交稿**　单篇可导出 Word、A4 PDF 或 HTML，也可以复制为 HTML。整书导出 EPUB 时，可在清单中勾选正文、排除笔记，检查异常文件。
+- **舒适中文写作**：轻排版工具栏免背语法，支持素瓷宣纸暖底色 `#F7F5F0` 与宋体/苹方切换；状态栏内置温和的**每日字数目标环**，达成后一键导出纪念藏书票。
+- **资料卡与章节时光机**：左侧「资料」栏随手记人物小传、设定与灵感（支持行内编辑、全书出场检索及 `markwrite://card` 外部收入），不污染书稿目录；大改前一键留存本地章节快照，无需学 Git。
+- **中文成稿体检 + 离线听稿校对**：一键扫描中英文混排空格、引号混用、重复标点及对照人物卡揪出疑似错别字，支持**一键自动修复**（自动保护代码块/URL 并留存时光机快照）；点「听稿」用系统离线语音朗读全章，听出拗口长句。
+- **一次写完，多端体面发布**：
+  - **公众号 / 知乎**：四色矿物釉内联排版，支持首行缩进两字、外部链接自动转文末 `[1]` 参考链接清单、图片 `alt` 自动渲染居中图注；
+  - **小红书 / 朋友圈**：导出含独立封面页的 3:4 素瓷组图、3:4 书页金句签、1080px 长图文，以及完稿里程碑「精装藏书票 Ex Libris」（支持自定义作者落款）；
+  - **电子书与交稿**：单篇导出 Word、A4 PDF 或 HTML；整书一键合成四色矿物釉封面 EPUB 电子书（支持 `iCloud 云盘 / SuSuite / Books/` 零服务器跨机同步）。
 
 ## 安装与构建
 
@@ -113,9 +116,9 @@ MW="./源码/app/dist/MarkWrite.app/Contents/MacOS/MarkWrite"
 
 预览使用随应用打包的 [KaTeX](源码/app/Vendor/mw-assets/licenses/LICENSE.katex) 和 [Mermaid](源码/app/Vendor/mw-assets/licenses/LICENSE.mermaid)。两者的许可证随源码保留。
 
-## 素序 · SuSuite 原生效率生态
+## 素序 · SuSuite 原生效率生态（1 + 4）
 
-MarkWrite 属于零依赖、纯本地 macOS 效率四件套 [素序 · SuSuite](https://wanglinwuying.github.io/SuSuite/)（[总览仓库](https://github.com/wangLinWuYing/SuSuite)），可完全独立使用，也可与同系列三款原生工具通过 `markwrite://`、`DistributedNotificationCenter` 与脱敏字数快照自动联动，并支持跨应用浅色/深色外观同步：
+MarkWrite 属于零依赖、纯本地开源免费效率生态 [素序 · SuSuite（1 + 4）](https://wanglinwuying.github.io/SuSuite/)（[总览仓库](https://github.com/wangLinWuYing/SuSuite)），可完全独立使用，也可与 **素序工作台（Personal Workbench）** 及三款原生助手通过 `markwrite://`（`open` / `append` / `card` / `focus`）、`DistributedNotificationCenter` 与脱敏字数快照自动联动，并支持跨应用浅色/深色外观同步：
 
 | 应用 | 定位 | 与 MarkWrite 的联动 |
 | --- | --- | --- |
