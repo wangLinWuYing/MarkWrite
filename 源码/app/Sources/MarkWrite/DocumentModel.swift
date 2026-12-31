@@ -1781,10 +1781,10 @@ final class DocumentModel: ObservableObject, Identifiable {
         }
     }
 
-    /// 导出小红书 3:4（1080×1440）自动分页组图 PNG 到指定文件夹
-    func exportXiaohongshuCarousel() {
+    /// 导出小红书 3:4（1080×1440）自动分页组图 PNG 到指定文件夹（支持四色矿物釉主题）
+    func exportXiaohongshuCarousel(theme: EpubExporter.EpubCoverTheme = .porcelain) {
         let title = (displayName as NSString).deletingPathExtension
-        let pages = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: title, markdown: text)
+        let pages = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: title, markdown: text, theme: theme)
         guard !pages.isEmpty else {
             presentError("生成组图失败", "请确认当前文档包含可渲染内容。")
             return
@@ -1793,7 +1793,7 @@ final class DocumentModel: ObservableObject, Identifiable {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "导出 \(pages.count) 张 3:4 组图到此文件夹"
+        panel.prompt = "导出 \(pages.count) 张「\(theme.title)」3:4 组图到此文件夹"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         var written: [URL] = []
         do {
@@ -1809,6 +1809,33 @@ final class DocumentModel: ObservableObject, Identifiable {
             }
         } catch {
             presentError("保存组图失败", error.localizedDescription)
+        }
+    }
+
+    /// 中文成稿体检：中英文混排空格、引号统一、异常标点、段首重复、以及对照侧栏人物卡的人名校对
+    func runManuscriptHealthCheck() {
+        let wsKey = effectiveWorkspaceURL?.path ?? fileURL?.deletingLastPathComponent().path ?? "__default__"
+        let characterNames = CreatorCardStore.shared.load(workspaceKey: wsKey)
+            .filter { $0.kind == "人物" }
+            .map(\.title)
+        let issues = ManuscriptHealthChecker.analyze(text: text, characterNames: characterNames)
+        let title = (displayName as NSString).deletingPathExtension
+        let report = ManuscriptHealthChecker.formatReport(
+            title: title,
+            wordCount: MarkdownRenderer.wordCount(text),
+            issues: issues
+        )
+        let alert = NSAlert()
+        alert.messageText = issues.isEmpty ? "成稿体检通过" : "成稿体检：发现 \(issues.count) 项建议"
+        alert.informativeText = report
+        alert.addButton(withTitle: "好")
+        if !issues.isEmpty {
+            alert.addButton(withTitle: "复制体检报告")
+        }
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(report, forType: .string)
+            cursorInfo = "已复制成稿体检报告"
         }
     }
 

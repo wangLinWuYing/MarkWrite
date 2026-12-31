@@ -252,8 +252,12 @@ enum HTMLTemplate {
         return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 小红书标准 3:4（1080×1440）自动分页组图 PNG 导出：按段落真实高度分页，绝不拦腰截断文字。
-    static func renderXiaohongshuCarouselPNGs(title: String, markdown: String) -> [Data] {
+    /// 小红书标准 3:4（1080×1440）自动分页组图 PNG 导出：支持四色矿物釉主题，按段落真实高度分页，绝不拦腰截断文字。
+    static func renderXiaohongshuCarouselPNGs(
+        title: String,
+        markdown: String,
+        theme: EpubExporter.EpubCoverTheme = .porcelain
+    ) -> [Data] {
         let width: CGFloat = 1080
         let height: CGFloat = 1440
         let padX: CGFloat = 96
@@ -266,6 +270,48 @@ enum HTMLTemplate {
             .filter { !$0.isEmpty }
         let paragraphs = rawParas.isEmpty ? ["（当前文稿暂无正文内容）"] : rawParas
 
+        let porcelain: NSColor
+        let cardBg: NSColor
+        let inkColor: NSColor
+        let bodyColor: NSColor
+        let vermilion: NSColor
+        let hairline: NSColor
+        let muted: NSColor
+        switch theme {
+        case .porcelain:
+            porcelain = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+            cardBg = NSColor.white.withAlphaComponent(0.82)
+            inkColor = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1)
+            bodyColor = NSColor(calibratedRed: 0.180, green: 0.188, blue: 0.204, alpha: 1)
+            vermilion = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
+            hairline = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.10)
+            muted = NSColor(calibratedRed: 0.43, green: 0.44, blue: 0.47, alpha: 1)
+        case .ink:
+            porcelain = NSColor(calibratedRed: 0.082, green: 0.090, blue: 0.106, alpha: 1)
+            cardBg = NSColor(calibratedRed: 0.133, green: 0.145, blue: 0.165, alpha: 1)
+            inkColor = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 1)
+            bodyColor = NSColor(calibratedRed: 0.855, green: 0.851, blue: 0.835, alpha: 1)
+            vermilion = NSColor(calibratedRed: 0.855, green: 0.369, blue: 0.298, alpha: 1)
+            hairline = NSColor(calibratedRed: 0.953, green: 0.945, blue: 0.922, alpha: 0.14)
+            muted = NSColor(calibratedRed: 0.63, green: 0.65, blue: 0.69, alpha: 1)
+        case .lake:
+            porcelain = NSColor(calibratedRed: 0.922, green: 0.949, blue: 0.957, alpha: 1)
+            cardBg = NSColor.white.withAlphaComponent(0.84)
+            inkColor = NSColor(calibratedRed: 0.110, green: 0.176, blue: 0.220, alpha: 1)
+            bodyColor = NSColor(calibratedRed: 0.192, green: 0.271, blue: 0.322, alpha: 1)
+            vermilion = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 1)
+            hairline = NSColor(calibratedRed: 0.169, green: 0.357, blue: 0.471, alpha: 0.14)
+            muted = NSColor(calibratedRed: 0.36, green: 0.45, blue: 0.51, alpha: 1)
+        case .persimmon:
+            porcelain = NSColor(calibratedRed: 0.980, green: 0.945, blue: 0.918, alpha: 1)
+            cardBg = NSColor.white.withAlphaComponent(0.84)
+            inkColor = NSColor(calibratedRed: 0.200, green: 0.122, blue: 0.094, alpha: 1)
+            bodyColor = NSColor(calibratedRed: 0.294, green: 0.204, blue: 0.169, alpha: 1)
+            vermilion = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 1)
+            hairline = NSColor(calibratedRed: 0.875, green: 0.420, blue: 0.153, alpha: 0.16)
+            muted = NSColor(calibratedRed: 0.51, green: 0.37, blue: 0.31, alpha: 1)
+        }
+
         let titleFont = NSFont(name: "Songti SC", size: 52) ?? NSFont.systemFont(ofSize: 46, weight: .semibold)
         let bodyFont = NSFont.systemFont(ofSize: 31, weight: .regular)
         let metaFont = NSFont.systemFont(ofSize: 22, weight: .medium)
@@ -274,7 +320,7 @@ enum HTMLTemplate {
         titlePara.lineSpacing = 12
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: titleFont,
-            .foregroundColor: NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1),
+            .foregroundColor: inkColor,
             .paragraphStyle: titlePara
         ]
 
@@ -283,7 +329,7 @@ enum HTMLTemplate {
         bodyPara.paragraphSpacing = 22
         let bodyAttrs: [NSAttributedString.Key: Any] = [
             .font: bodyFont,
-            .foregroundColor: NSColor(calibratedRed: 0.180, green: 0.188, blue: 0.204, alpha: 1),
+            .foregroundColor: bodyColor,
             .paragraphStyle: bodyPara
         ]
 
@@ -322,11 +368,6 @@ enum HTMLTemplate {
 
         let totalPages = pages.count
         let wordCount = MarkdownRenderer.wordCount(markdown)
-        let porcelain = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
-        let cardBg = NSColor.white.withAlphaComponent(0.80)
-        let vermilion = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
-        let hairline = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.10)
-        let muted = NSColor(calibratedRed: 0.43, green: 0.44, blue: 0.47, alpha: 1)
 
         var results: [Data] = []
         for (idx, pageParas) in pages.enumerated() {

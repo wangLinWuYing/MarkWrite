@@ -1588,6 +1588,21 @@ func runSelfTestAndExit() -> Never {
     } catch {
         report(false, "创作者资料卡按工作区保存与读取无损", "\(error)")
     }
+
+    print("")
+    print("== 中文成稿体检 & 小红书四色组图 ==")
+    let healthSample = """
+    在Mac上写2026年的小说，他说“你好”，又说「再见」，，
+    林下推开旧书店的门，林夏已经站在窗边。
+    """
+    let healthIssues = ManuscriptHealthChecker.analyze(text: healthSample, characterNames: ["林夏"])
+    let cats = Set(healthIssues.map(\.category))
+    report(cats.contains("中英文混排"), "成稿体检识别中英文/数字混排缺空格")
+    report(cats.contains("引号统一"), "成稿体检识别弯引号与直角引号混用")
+    report(cats.contains("标点检查"), "成稿体检识别连续异常标点")
+    report(cats.contains("人物名校对"), "成稿体检对照人物卡识别疑似笔误「林下 → 林夏」")
+    let inkCarousel = HTMLTemplate.renderXiaohongshuCarouselPNGs(title: "夜航", markdown: "# 夜航\n\n灯塔照亮防波堤。", theme: .ink)
+    report(!inkCarousel.isEmpty && [UInt8](inkCarousel[0].prefix(4)) == [0x89, 0x50, 0x4E, 0x47], "小红书 3:4 墨砚釉色组图生成有效 PNG")
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)

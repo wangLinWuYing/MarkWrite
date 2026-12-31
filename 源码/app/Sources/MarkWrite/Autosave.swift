@@ -308,3 +308,146 @@ final class CreatorCardStore {
         try data.write(to: fileURL(for: workspaceKey), options: .atomic)
     }
 }
+
+// MARK: - 中文成稿体检（混排空格 / 引号统一 / 异常标点 / 段首重复 / 人物名一致性校对）
+
+struct ManuscriptHealthIssue: Equatable {
+    let category: String
+    let message: String
+}
+
+enum ManuscriptHealthChecker {
+    private static let cjkLatinRegex = try! NSRegularExpression(pattern: #"[\u4E00-\u9FFF][A-Za-z0-9]|[A-Za-z0-9][\u4E00-\u9FFF]"#)
+    private static let dupPunctRegex = try! NSRegularExpression(pattern: #"[，。、；：]{2,}|[！？]{3,}"#)
+
+    static func analyze(text: String, characterNames: [String] = []) -> [ManuscriptHealthIssue] {
+        var issues: [ManuscriptHealthIssue] = []
+        let lines = text.components(separatedBy: .newlines)
+
+        // 1. 中英文/数字混排缺空格
+        var spacingHits = 0
+        var inCodeFence = false
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { inCodeFence.toggle(); continue }
+            if inCodeFence { continue }
+            let ns = line as NSString
+            spacingHits += cjkLatinRegex.numberOfMatches(in: line, range: NSRange(location: 0, length: ns.length))
+        }
+        if spacingHits > 0 {
+            issues.append(ManuscriptHealthIssue(
+                category: "中英文混排",
+                message: "发现 \(spacingHits) 处中文与英文/数字之间缺少空格（建议加半角空格提升阅读呼吸感）。"
+            ))
+        }
+
+        // 2. 引号风格混用（弯引号 vs 直引号/直角引号）
+        let hasCurly = text.contains("“") || text.contains("”")
+        let hasCorner = text.contains("「") || text.contains("」")
+        let hasStraight = lines.contains { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return !t.hasPrefix("```") && !t.hasPrefix(">") && line.contains("\"")
+        }
+        let quoteStyles = [hasCurly, hasCorner, hasStraight].filter { $0 }.count
+        if quoteStyles >= 2 {
+            issues.append(ManuscriptHealthIssue(
+                category: "引号统一",
+                message: "文稿中同时出现了多种引号风格（弯引号 / 直角引号「」 / 英文直引号），建议定稿前统一为一种。"
+            ))
+        }
+
+        // 3. 连续异常标点
+        var punctLines: [Int] = []
+        inCodeFence = false
+        for (idx, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { inCodeFence.toggle(); continue }
+            if inCodeFence { continue }
+            let ns = line as NSString
+            if dupPunctRegex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) != nil {
+                punctLines.append(idx + 1)
+            }
+        }
+        if !punctLines.isEmpty {
+            let sample = punctLines.prefix(5).map { "第 \($0) 行" }.joined(separator: "、")
+            issues.append(ManuscriptHealthIssue(
+                category: "标点检查",
+                message: "发现 \(punctLines.count) 处连续重复标点（如 \(sample)）。"
+            ))
+        }
+
+        // 4. 连续段首词重复（连续 3 段以上以相同 2 字开头）
+        var prevPrefix = ""
+        var runCount = 0
+        var repeatedStarts: [String] = []
+        for line in lines {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard t.count >= 4, !t.hasPrefix("#"), !t.hasPrefix("-"), !t.hasPrefix(">"), !t.hasPrefix("```") else {
+                prevPrefix = ""; runCount = 0; continue
+            }
+            let prefix = String(t.prefix(2))
+            if prefix == prevPrefix {
+                runCount += 1
+                if runCount == 3 && !repeatedStarts.contains(prefix) {
+                    repeatedStarts.append(prefix)
+                }
+            } else {
+                prevPrefix = prefix
+                runCount = 1
+            }
+        }
+        if !repeatedStarts.isEmpty {
+            issues.append(ManuscriptHealthIssue(
+                category: "段落节奏",
+                message: "存在连续 3 段以上以「\(repeatedStarts.joined(separator: " / "))」开头，可适当变换句式。"
+            ))
+        }
+
+        // 5. 对照人物资料卡检查疑似写错字的人名（同姓、等长、仅 1 字不同）
+        let cleanNames = Set(characterNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 2 && $0.count <= 4 })
+        if !cleanNames.isEmpty {
+            var suspectHits: [String] = []
+            for name in cleanNames.sorted() {
+                let chars = Array(name)
+                guard let surname = chars.first else { continue }
+                let len = chars.count
+                for (lineIdx, line) in lines.enumerated() {
+                    let lineChars = Array(line)
+                    guard lineChars.count >= len else { continue }
+                    for i in 0...(lineChars.count - len) where lineChars[i] == surname {
+                        let slice = Array(lineChars[i..<(i + len)])
+                        guard slice.allSatisfy({ isCJK($0) }) else { continue }
+                        let candidate = String(slice)
+                        guard candidate != name, !cleanNames.contains(candidate) else { continue }
+                        let diff = zip(chars, slice).filter { $0 != $1 }.count
+                        if diff == 1 {
+                            let hit = "第 \(lineIdx + 1) 行「\(candidate)」（疑似「\(name)」）"
+                            if !suspectHits.contains(hit) { suspectHits.append(hit) }
+                        }
+                    }
+                }
+            }
+            if !suspectHits.isEmpty {
+                issues.append(ManuscriptHealthIssue(
+                    category: "人物名校对",
+                    message: "对照人物资料卡发现疑似笔误：\(suspectHits.prefix(5).joined(separator: "；"))。"
+                ))
+            }
+        }
+
+        return issues
+    }
+
+    private static func isCJK(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first else { return false }
+        return (0x4E00...0x9FFF).contains(scalar.value)
+    }
+
+    static func formatReport(title: String, wordCount: Int, issues: [ManuscriptHealthIssue]) -> String {
+        if issues.isEmpty {
+            return "《\(title)》（共 \(wordCount) 字）成稿体检通过，未发现常见混排、标点或人名笔误问题。"
+        }
+        let body = issues.enumerated().map { "\($0.offset + 1). 【\($0.element.category)】\($0.element.message)" }.joined(separator: "\n")
+        return "《\(title)》成稿体检（共 \(wordCount) 字 · \(issues.count) 项建议）\n\n\(body)"
+    }
+}

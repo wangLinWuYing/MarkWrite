@@ -124,14 +124,20 @@ private struct WritingFormatBar: View {
                 Button("留存当前快照") { model.saveChapterSnapshot() }
                 Button("从历史快照恢复…") { model.promptRestoreChapterSnapshot() }
                 Divider()
-                Button("导出小红书 3:4 组图…") { model.exportXiaohongshuCarousel() }
+                Button("中文成稿体检（混排/标点/人名校对）") { model.runManuscriptHealthCheck() }
+                Divider()
+                Menu("导出小红书 3:4 组图…") {
+                    ForEach(EpubExporter.EpubCoverTheme.allCases) { theme in
+                        Button("\(theme.title)釉色组图…") { model.exportXiaohongshuCarousel(theme: theme) }
+                    }
+                }
             } label: {
                 Label("时光机", systemImage: "clock.arrow.circlepath")
                     .font(.system(size: 11.5, weight: .medium))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("无需 Git：一键留存章节快照、随时回退，或导出小红书 3:4 分页组图")
+            .help("无需 Git：留存章节快照、中文成稿体检，或导出四色小红书 3:4 分页组图")
             .padding(.trailing, 4)
 
             Button {
