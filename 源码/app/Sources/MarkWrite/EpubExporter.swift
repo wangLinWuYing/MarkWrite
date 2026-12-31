@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 // MARK: - EPUB 3 整书导出（v4.0：工作区 → 一本书）
@@ -387,9 +388,32 @@ enum EpubExporter {
         """
         entries.append(MiniZip.Entry(name: "OEBPS/nav.xhtml", data: Data(nav.utf8)))
 
+        // 自动生成极简东方美学 EPUB 封面（素瓷纸感 + 书脊线 + 朱砂印章）
+        let coverData = generateCoverPNG(bookTitle: bookTitle, chapterCount: chapters.count)
+        if let coverData {
+            entries.append(MiniZip.Entry(name: "OEBPS/cover.png", data: coverData))
+            let coverXHTML = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <!DOCTYPE html>
+            <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN" lang="zh-CN">
+            <head>
+              <title>\(escapeXML(bookTitle))</title>
+              <style>body{margin:0;padding:0;background:#F7F5F0;text-align:center;}img{max-width:100%;max-height:100vh;display:block;margin:0 auto;}</style>
+            </head>
+            <body><img src="cover.png" alt="\(escapeXML(bookTitle))"/></body>
+            </html>
+            """
+            entries.append(MiniZip.Entry(name: "OEBPS/cover.xhtml", data: Data(coverXHTML.utf8)))
+        }
+
         // content.opf
         var manifest = ""
         var spine = ""
+        if coverData != nil {
+            manifest += "    <item id=\"cover-img\" href=\"cover.png\" media-type=\"image/png\" properties=\"cover-image\"/>\n"
+            manifest += "    <item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+            spine += "    <itemref idref=\"cover\"/>\n"
+        }
         for (i, ch) in chapters.enumerated() {
             let id = "chap\(i+1)"
             manifest += "    <item id=\"\(id)\" href=\"\(ch.fileRef)\" media-type=\"application/xhtml+xml\"/>\n"
@@ -413,6 +437,7 @@ enum EpubExporter {
             <dc:language>zh-CN</dc:language>
             <dc:date>\(date)</dc:date>
             <meta property="dcterms:modified">\(date)</meta>
+            \(coverData != nil ? "<meta name=\"cover\" content=\"cover-img\"/>" : "")
           </metadata>
           <manifest>
         \(manifest)  </manifest>
@@ -438,6 +463,95 @@ enum EpubExporter {
         entries.append(MiniZip.Entry(name: "OEBPS/style.css", data: Data(css.utf8)))
 
         return MiniZip.archive(entries)
+    }
+
+    /// 纯原生绘制 1200×1600 极简东方美学电子书封面（素瓷宣纸底色 + 装帧线 + 朱砂印章）
+    static func generateCoverPNG(bookTitle: String, chapterCount: Int) -> Data? {
+        let width = 1200
+        let height = 1600
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: width, height: height)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = ctx
+
+        let porcelain = NSColor(calibratedRed: 0.969, green: 0.961, blue: 0.941, alpha: 1)
+        let ink = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 1)
+        let inkSecondary = NSColor(calibratedRed: 0.420, green: 0.431, blue: 0.455, alpha: 1)
+        let vermilion = NSColor(calibratedRed: 0.784, green: 0.235, blue: 0.180, alpha: 1)
+        let rule = NSColor(calibratedRed: 0.106, green: 0.110, blue: 0.118, alpha: 0.12)
+
+        porcelain.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+        // 左侧传统线装书脊细线
+        rule.setFill()
+        NSRect(x: 118, y: 0, width: 2, height: height).fill()
+        NSRect(x: 130, y: 0, width: 1, height: height).fill()
+
+        // 封面内框
+        let frame = NSBezierPath(rect: NSRect(x: 186, y: 120, width: 894, height: 1360))
+        rule.setStroke()
+        frame.lineWidth = 1.5
+        frame.stroke()
+
+        // 顶部朱砂细标记线
+        vermilion.setFill()
+        NSRect(x: 248, y: 1340, width: 72, height: 6).fill()
+
+        // 书名排版
+        let titleFont = NSFont(name: "Songti SC", size: 84) ?? NSFont.systemFont(ofSize: 76, weight: .semibold)
+        let titlePara = NSMutableParagraphStyle()
+        titlePara.lineSpacing = 18
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: titleFont,
+            .foregroundColor: ink,
+            .paragraphStyle: titlePara
+        ]
+        NSString(string: bookTitle).draw(
+            in: NSRect(x: 248, y: 760, width: 760, height: 500),
+            withAttributes: titleAttrs
+        )
+
+        // 章节数说明
+        let metaText = chapterCount > 0 ? "全书共 \(chapterCount) 章" : "电子书定稿"
+        let metaAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 28, weight: .regular),
+            .foregroundColor: inkSecondary
+        ]
+        NSString(string: metaText).draw(
+            in: NSRect(x: 248, y: 310, width: 600, height: 50),
+            withAttributes: metaAttrs
+        )
+
+        // 左下角朱砂小印章（墨写）
+        let sealRect = NSRect(x: 248, y: 190, width: 78, height: 78)
+        let sealPath = NSBezierPath(roundedRect: sealRect, xRadius: 10, yRadius: 10)
+        vermilion.setFill()
+        sealPath.fill()
+        let sealPara = NSMutableParagraphStyle()
+        sealPara.alignment = .center
+        let sealAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont(name: "Songti SC", size: 30) ?? NSFont.systemFont(ofSize: 28, weight: .bold),
+            .foregroundColor: NSColor.white,
+            .paragraphStyle: sealPara
+        ]
+        NSString(string: "墨写").draw(in: NSRect(x: 248, y: 208, width: 78, height: 42), withAttributes: sealAttrs)
+
+        return rep.representation(using: .png, properties: [:])
     }
 
     static func escapeXML(_ s: String) -> String {

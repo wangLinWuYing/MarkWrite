@@ -1515,6 +1515,22 @@ func runSelfTestAndExit() -> Never {
     report(wechatOut.contains("<section style="), "公众号容器带内联字体与行距")
     report(wechatOut.contains("border-left:3px solid #C83C2E"), "二级标题与引用带朱砂红内联样式")
     report(wechatOut.contains("font-size:15.5px"), "正文段落含舒适中文行距内联样式")
+
+    print("")
+    print("== EPUB 东方美学自动封面 ==")
+    if let coverPNG = EpubExporter.generateCoverPNG(bookTitle: "潮汐邮局", chapterCount: 12) {
+        let isPNG = [UInt8](coverPNG.prefix(4)) == [0x89, 0x50, 0x4E, 0x47]
+        report(isPNG && coverPNG.count > 4096, "自动生成 1200×1600 有效 PNG 封面")
+    } else {
+        report(false, "自动生成 1200×1600 有效 PNG 封面", "返回 nil")
+    }
+    let coverBook = EpubExporter.Book(
+        chapters: [EpubExporter.Chapter(fileRef: "text/chap-001.xhtml", title: "第一章", xhtml: EpubExporter.chapterXHTML(title: "第一章", bodyHTML: "<p>正文</p>"))],
+        assets: []
+    )
+    let epubWithCover = EpubExporter.buildEpub(book: coverBook, bookTitle: "潮汐邮局")
+    let epubText = String(decoding: epubWithCover, as: UTF8.self)
+    report(epubText.contains("OEBPS/cover.png") && epubText.contains("properties=\"cover-image\""), "EPUB 自动内嵌封面图片与 OPF 声明")
     if failed == 0 {
         print("✅ 全部通过：\(passed) 项")
         exit(0)
